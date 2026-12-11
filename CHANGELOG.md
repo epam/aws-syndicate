@@ -1,10 +1,17 @@
 # Changelog
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+# [1.22.1] - 2026-12-11
+
+- Removed an unnecessary Maven dependencies from the Java plugin and bumped its version to 1.17.2.
+- Changed Java plugin version to the '1.17.2' in the Java Lambda template and Java Lambda examples
+
 # [1.22.0] - 2026-11-12
+
 - Added `deletion_protection`, `lambda_config`, `attributes_require_verification_before_update`,
   `account_recovery_setting`, and `verification_message_template` parameters for Cognito User Pools
 - Added `mutable` parameter for Cognito custom attributes
@@ -13,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `ap-northeast-3` region to the list of available AWS regions
 
 # [1.21.3] - 2026-08-03
+
 - Improved pytest/nose2 integration in syndicate test and build commands
 - Deprecated test framework `nose` and replaced it with `nose2` for Python runtime
 - Added `--suite` and `--test-folder-name` options to `syndicate build` command to specify the test suite and test folder name for the build process
@@ -20,19 +28,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed Python Lambda layer packaging when `requirements.txt` is empty or absent
 
 # [1.21.2] - 2026-07-01
+
 - Fixed Python lambda function dependencies resolving issue when it conflicted with aws-syndicate dependencies
 - Added support for `.NET 10` runtime for lambda functions and lambda layers
 
 # [1.21.1] - 2026-06-25
+
 - Added support for `python3.14` and `nodejs24.x` lambda function runtimes
 - Fixed an issue related to updating the SQS queue with a redrive policy specified
 
 # [1.21.0] - 2026-06-02
+
 - Added support for `cloudwatch_dashboard` resource
 - Updated `boto3` and `botocore` to version 1.43.11
 - Added `eventbridge_schedule` to supported resource types for updating
 
 # [1.20.0] - 2026-04-01
+
 - Added `api_gateway` to supported resource types for updating
 - Fixed an issue with `syndicate generate project` command, when the `SDCT_CONF` is missing.
 - Fixed an issue related to deploying Lambda configured with a specific subnet and role containing multiple IAM policies.
@@ -47,8 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved `syndicate status --resources` with deployment tracking
 - Added `--deployed` flag filters the view to show only deployed resources for command `syndicate status`
 - Improved `syndicate status` default view to display resource deployment summary table with `Total` and `Deployed` counts per resource type, including overall `X/Y resources deployed` summary line
-- Improved `syndicate status --resources` to display resources grouped by  type with individual `✓ Deployed` / `✗ Local` status markers per resource; 
-  - lambda resources additionally show `Runtime` column; 
+- Improved `syndicate status --resources` to display resources grouped by  type with individual `✓ Deployed` / `✗ Local` status markers per resource;
+  - lambda resources additionally show `Runtime` column;
   - each group header displays deployed/total counter
 - Added `--deployed` flag to `syndicate status --resources` command to filter the output and display only deployed resources
 - Fixed queue deployment with new roles in resource policy.
@@ -56,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated AWS SDK for java tasks to version 2.*
 
 # [1.19.1] - 2026-01-12
+
 - Updated lambda function permissions deployment to comply with AWS requirements for `function URL`
 - Fixed an issue related to incorrect library version compilation in lambda layer for python runtime
 - Fixed an issue where cached dependencies were not updated when changing the lambda/lambda layer version (for python runtime)
@@ -64,12 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an issue related to adding a new trusted account to the IAM Role trusted relationship within each update iteration
 
 # [1.19.0] - 2025-11-05
+
 - Added support for multi modular Java projects
 - Added example of Java multi module project (`examples/java/demo-multi-module`)
 - Added example of Python application project structure `pyapp` (`examples/python/demo-pyapp-structure`)
 - Added support of custom headers/methods/origins in CORS
-- Added new resource name placeholder `$rn{}` to explicitly indicate the resource name part 
-(e.g., SQS queue URL: https://sqs.region.amazonaws.com/account_id/$rn{test_queue})
+- Added new resource name placeholder `$rn{}` to explicitly indicate the resource name part
+  (e.g., SQS queue URL: https://sqs.region.amazonaws.com/account_id/$rn{test_queue})
 - Added support for `update`, `publish version`, and  `state machine aliases` features to the `step_functions` resource
 - Fixed an issue when failed 'update' overrides latest_deploy in state file.
 - Fixed an issue when `syndicate build` reset indent to 0 in `appsync_config.json` file.
@@ -87,11 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated Java examples to use the Syndicate Java plugin version 1.17.1
 
 # [1.18.3] - 2025-09-11
+
 - Fixed issue in the lambda function with the runtime Python template
 - Fixed issue with the command `syndicate --version`
 - Fixed issue with traceback displaying in case of running the `syndicate update` command in non-interactive mode without the '--force' flag
 
 # [1.18.2] - 2025-09-05
+
 - Added SQS queue to supported resource types for updating
 - Fixed an issue related to updating DynamoDB tables
 - Fixed an issue related to removing lambda layers from the output file after cleaning them
@@ -104,6 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed displaying warning message about supported resource types to update only when non-supported types are specified
 
 # [1.18.1] - 2025-08-20
+
 - Added warning message in case the resource that was specified using parameter `-resources` is not found in the build meta during the `syndicate deploy/update/clean` command execution
 - Add `tracing_mode` parameter to the list of supported parameters to update
 - Added support of `snapstart` parameter in lambda resource for python 3.12+ and .NET 8+ runtimes
@@ -116,6 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an issue in the case of an attempt to create an IAM role that already exists
 
 # [1.18.0] - 2025-08-01
+
 - Added support for DynamoDB `OnDemandThroughput` limitation
 - Added support for `rds_db_cluster` resource
 - Added support for `rds_db_instance` resource
@@ -143,6 +161,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed the resolution flow of the deployment output file, so the latest deploy output file is used for update, continue deploy, and clean operations.
 
 # [1.17.1] - 2025-03-25
+
 - Changed `--force_upload` parameter type for assemble commands from `string` to `flag`
 - Fixed logic of `--force_upload` flag in assemble commands
 - Added `--force_upload` flag to `assemble_appsync` and `assemble_swagger_ui` commands
@@ -150,10 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed subnet group deletion during a DAX cluster cleaning
 - Fixed records duplication in the deployment output in case of deployment after changing `lambda` `alias` name and existence of the lambda
 - Fixed dynamic setting of active API link in Swagger UI json file
-- Adjusted the logic of `--clean_externals` parameter in `syndicate clean` command to clean not only external resources 
-but all filtered resources plus external resources which fit the filters
+- Adjusted the logic of `--clean_externals` parameter in `syndicate clean` command to clean not only external resources
+  but all filtered resources plus external resources which fit the filters
 
 # [1.17.0] - 2025-03-03
+
 - Added the possibility to generate meta for the resources `firehose` and `eventbridge_schedule`
 - The operation `partial_clean` added to the modification operations list
 - Fix typos in commands help messages
@@ -164,7 +184,7 @@ but all filtered resources plus external resources which fit the filters
 - Added the verification of MVN installation before assembling Java artifacts
 - Added highlighting messages with colors in the user console log according to the level
 - Fixed log message duplication during retries
-- Fixed issue related to deployment API Gateway defined with OpenAPI spec and documented path `Path Item Object` 
+- Fixed issue related to deployment API Gateway defined with OpenAPI spec and documented path `Path Item Object`
 - Added syndicate custom exceptions
 - Clarified warning message about the absence of the syndicate project state file.
 - Added lambda function `event_sources` validation on the build stage.
@@ -174,14 +194,17 @@ but all filtered resources plus external resources which fit the filters
 - Fixed an issue related to the resource absence in deployment output in case of exception
 
 # [1.16.2] - 2025-01-24
+
 - Fixed an issue related to modification operations event synchronization
 
 # [1.16.1] - 2025-01-21
+
 - Added sync project state to the project state initialization
 - Fixed an issue related to `build_project_mapping` resolving for `appsync`, `swagger_ui`, and `lambda` functions with runtime .NET  resources
 - Fixed issue with building java artifacts for Unix OS
 
 # [1.16.0] - 2025-01-14
+
 - Added support for the AppSync resource
 - Added the possibility to generate `s3_bucket` meta for static website hosting without public access
 - Added the possibility to manage CloudWatch logging for API Gateway resources
@@ -223,12 +246,13 @@ but all filtered resources plus external resources which fit the filters
 - Fix bug when assembling multiple lambdas with different runtimes with `--force_bundle` flag
 
 # [1.15.0] - 2024-10-28
-- Added `--skip_tests` option to `build`, `test` and `assemble_java_mvn` commands to not run tests during or after 
-building the bundle
+
+- Added `--skip_tests` option to `build`, `test` and `assemble_java_mvn` commands to not run tests during or after
+  building the bundle
 - Added `--errors_allowed` option to `assemble_python` and `assemble` commands
-- Improved logic of option `--errors_allowed` to allow dependency installing if it is not possible to find a 
-requirement that fits a specific platform. In this case, the dependencies will be installed independently 
-of each other or without specifying a specific platform (using default platform `any`). Python-specific feature
+- Improved logic of option `--errors_allowed` to allow dependency installing if it is not possible to find a
+  requirement that fits a specific platform. In this case, the dependencies will be installed independently
+  of each other or without specifying a specific platform (using default platform `any`). Python-specific feature
 - Fixed updating lambda layers when the lambda no longer has layers
 - Fixed logging not found exceptions during the clean operation
 - Fixed handling of deployment output in case of failures on the stage describe resources in case of deploy/update fail
@@ -243,6 +267,7 @@ of each other or without specifying a specific platform (using default platform 
 - Fix `clean` command for `output` folder to correctly resolve ARN for Lambda and properly process and remove the `outputs` folder if Lambda is part of the deployment
 
 # [1.14.1] - 2024-10-08
+
 - Added support lambda layers with runtime DotNet
 - Tagging added to `oas_v3 openapi` API Gateway.
 - SNS topic deletion fixed.
@@ -250,6 +275,7 @@ of each other or without specifying a specific platform (using default platform 
 - Fixed silent overwriting existing lambda with runtime Java during the command `syndicate generate lambda`
 
 # [1.14.0] - 2024-08-28
+
 - Changed deployment flow to work despite the latest deployment failed
 - Changed deployment flow with the flag `--continue_deploy` to work despite the latest deployment being absent or succeeded
 - Implemented rolling back on error mechanism(flag `--rollback_on_error`) for deployment flow with the flag `--continue_deploy`
@@ -272,10 +298,10 @@ of each other or without specifying a specific platform (using default platform 
 - Fixed lock resolving issue
 - Fixed an issue related to bucket name resolving in the s3_bucket policy
 - Added logging of resource names that cause errors to improve error diagnostics
-- Fix the resource update issue that occurs when a deploy_name is specified by user (not default one) but deployment 
-output for the latest deployment is empty
-- Fixed an issue where updating only certain resources caused the deployment output to be overwritten with only these 
-resources, instead of updating the existing meta
+- Fix the resource update issue that occurs when a deploy_name is specified by user (not default one) but deployment
+  output for the latest deployment is empty
+- Fixed an issue where updating only certain resources caused the deployment output to be overwritten with only these
+  resources, instead of updating the existing meta
 - Fixed deployment failure if resource name is the same as resource type
 - Fixed an issue related to resource name resolving if ARN is a list item
 - Fixed an issue related to name resolving if one resource name contains another resource name
@@ -295,9 +321,11 @@ resources, instead of updating the existing meta
 - Fixed an issue with `--force_upload` being required while syndicate assemble
 
 # [1.13.1] - 2024-08-05
+
 - Speed up deletion of s3 bucket with lots of objects
 
 # [1.13.0] - 2024-07-10
+
 - Added possibility to configure `FunctionResponseTypes` for lambda functions
 - Updated maven plugin version to 1.12.0 with support of `FunctionResponseTypes`
 - Added possibility to set up Cognito user pool ID in lambda function environment variable
@@ -316,6 +344,7 @@ resources, instead of updating the existing meta
 - The generate Java lambda template changed to use the Syndicate Java plugin version 1.13.0
 
 # [1.12.0] - 2024-06-20
+
 - Added ability for `clean` command to automatically resolve if `--rollback` is needed.
 - Fixed an issue related to `log group already exists` error while deploying or updating `lambda`.
 - Updated `syndicate deploy --continue_deploy` command, now it can save output and actually continue deployment resources.
@@ -331,6 +360,7 @@ resources, instead of updating the existing meta
 - Added `force_upload` action to all assemble commands
 
 # [1.11.6] - 2024-05-24
+
 - Added support of custom authorizer names in Open API specification security schemes
 - Fixed quietness of errors while deploying/updating API Gateway via OpenAPI specification
 - Fixed API GW deletion when openapi specification is invalid
@@ -338,10 +368,12 @@ resources, instead of updating the existing meta
 - Fixed lambda function deployment fails in case of matching any resource name with prefix or/and suffix
 
 # [1.11.5] - 2024-05-09
+
 - Syndicate Java plugin patched to version 1.11.1 to exclude extra dependencies
 - Fixed an error related to export OpenAPI specification in extended prefix mode
 
 # [1.11.4] - 2024-04-30
+
 - Added support of EC2 Launch Templates(`ec2_launch_template`)
 - Change log level (for non-last exceptions) in retry decorator from error to warning
 - add `.syndicate-config-*/` to generated project gitignore
@@ -352,6 +384,7 @@ resources, instead of updating the existing meta
 - Fixed an error related to `UpdateEventSourceMapping operation` during SQS trigger deployment
 
 # [1.11.3] - 2024-04-16
+
 - Added support of Python 3.12 lambda runtime
 - Root account removed from trusted entities of autogenerated lambda’s role
 - Improve bundle name validation: exclude folder path from length validation
@@ -361,9 +394,9 @@ resources, instead of updating the existing meta
 - Clarified the error message when copying NodeJS dependencies folder
 - Changed the error log message to the warning when updating log group retention period
 - Made a bunch of changes to the CloudWatch Alarm resource:
-  * added the ability to add ALARM actions for Lambdas and System Manager (incident manager); 
+  * added the ability to add ALARM actions for Lambdas and System Manager (incident manager);
   * added new parameters to the resource description in the deployment_resources: `description`, `datapoints`, `dimensions` and `evaluate_low_sample_count_percentile`;
-  * added new parameters to the `syndicate generate meta cloudwatch_alarm` command: `description`, `datapoints` and `evaluate_low_sample_count_percentile`; 
+  * added new parameters to the `syndicate generate meta cloudwatch_alarm` command: `description`, `datapoints` and `evaluate_low_sample_count_percentile`;
   * added more values to the `comparison_operator` parameter: `LessThanLowerOrGreaterThanUpperThreshold`, `LessThanLowerThreshold`, `GreaterThanUpperThreshold`
 - Fixed bug when lambda invocation permissions in lambda`s alias were not removed after the web_socket_api_gateway was destroyed
 - Fixed displaying help messages with partially specified credentials
@@ -372,9 +405,11 @@ resources, instead of updating the existing meta
 - improved project lock logic to make it configurable and time-limited
 
 # [1.11.2] - 2024-03-28
+
 - Fix issue with syndicate not uploading deploy output on fail
 
 # [1.11.1] - 2024-03-26
+
 - Added clarification error message in case of deployment after failed deploy
 - Fixed generation of tests when generating meta for a new lambda function
 - Fixed a deployment error when `sqs|stream` lambda trigger `batch_size` value is greater than 10
@@ -382,6 +417,7 @@ resources, instead of updating the existing meta
 - Removed redundant dependencies from the Java plugin
 
 # [1.11.0] - 2024-03-15
+
 - Added new resource type `swagger_ui`
 - Added support of Eventbridge rule
 - Added generation of lambda layer meta, the command `syndicate generate lambda_layer`
@@ -405,9 +441,9 @@ resources, instead of updating the existing meta
 - Added validation of composite deploy_target_bucket (bucket_name+prefix) to the command `syndicate generate config`
 - Added ability to generate syndicate configs with temporary set of credentials
 - Improved the Lambda SQS Trigger Creation process to check for existing event
-source mapping, and update or create if needed.
+  source mapping, and update or create if needed.
 - Change in `syndicate generate config` command default value for `lambdas_alias_name`
-from `prod` to `dev`
+  from `prod` to `dev`
 - Fixed inconsistency of the project state in case of several deployments
 - Fixed skipping deploy|update|clean resources with filtering by name when prefix and/or suffix specified in syndicate configuration
 - Fixed a bug when an empty requirements.txt file with a newline would cause the project to fail to build
@@ -429,107 +465,147 @@ from `prod` to `dev`
 - Removed obsolete documentation (/docs)
 
 # [1.10.2] - 2024-01-19
+
 - Add a feature in `syndicate update` command to update `logs_expiration`
-parameter in `cloudWatch` logs group. For setting `logs_expiration`, refer to
-`syndicate_aliases`.
+  parameter in `cloudWatch` logs group. For setting `logs_expiration`, refer to
+  `syndicate_aliases`.
 
 # [1.10.1] - 2024-01-17
+
 - Change from `error` to `warning` if integer not provided in allowed values for
-`logs_expiration` values and set default to `30`.
+  `logs_expiration` values and set default to `30`.
 
 # [1.10.0] - 2024-01-16
-- Add parameter `logs_expiration` to `syndicate_aliases.yml` and `lambda_config.json`. 
-The default value is set to "30 days". To ensure the logs expire after 10 years,
-set the value to: `logs_expiration: 0`.
+
+- Add parameter `logs_expiration` to `syndicate_aliases.yml` and `lambda_config.json`.
+  The default value is set to "30 days". To ensure the logs expire after 10 years,
+  set the value to: `logs_expiration: 0`.
 
 # [1.9.9] - 2024-01-15
+
 - Fix dynamodb table capacity mode recognition during update
 
 # [1.9.8] - 2024-01-15
+
 - Add last exception raise in `connection/helper.py:retry()`
 
 # [1.9.7] - 2024-01-12
+
 - Changed required type for attribute `resources_requirements` from dict to list
-in `batch_jobdef_validator.py`
+  in `batch_jobdef_validator.py`
 
 # [1.9.6] - 2024-01-08
+
 - Fixed an issue related to lambda generation with a name that contains underscores
 
 # [1.9.5] - 2023-12-21
+
 ### Changed
+
 - conf files handling library configobj replaced with built-in configparser package
 
 # [1.9.4] - 2023-12-18
+
 - Fixed an issue related to s3 bucket lifecycle policy deployment
+
 ### Changed
-- Updating gsi capacity units when changing table capacity mode from on-demand 
-to provisioned
+
+- Updating gsi capacity units when changing table capacity mode from on-demand
+  to provisioned
+
 ### Removed
-- Capacity units when updating global secondary indexes when 
-table capacity mode is on-demand
+
+- Capacity units when updating global secondary indexes when
+  table capacity mode is on-demand
 
 # [1.9.3] - 2023-12-14
+
 ### Changed
-- Updating `max_retry` attribute from $LATEST lambda version to alias only 
+
+- Updating `max_retry` attribute from $LATEST lambda version to alias only
 
 # [1.9.2] - 2023-12-13
+
 ### Added
-- Default empty value for dynamodb's global secondary indexes 
-when not declared in deployment_resources.json
+
+- Default empty value for dynamodb's global secondary indexes
+  when not declared in deployment_resources.json
 
 # [1.9.1] - 2023-12-13
+
 ### Added
+
 - `dynamodb_table` resource priority in `UPDATE_RESOURCE_TYPE_PRIORITY` constant
 
 # [1.9.0] - 2023-12-12
+
 ### Added
-- Ability to update `dynamodb_table` resource, specifically: 
-table capacity, gsi capacity, table billing mode, table ttl, add or remove gsi 
+
+- Ability to update `dynamodb_table` resource, specifically:
+  table capacity, gsi capacity, table billing mode, table ttl, add or remove gsi
 
 # [1.8.0] - 2023-12-12
+
 ### Added
+
 - A new Maven plugin goal 'assemble-lambda-layer-files' has been added to the 'deployment-configuration-processor' plugin
 - A new Java lambda example with assembling layer files and url config has been added
 - An example of adding custom SDK to layer and url config for lambda has been added to Java examples folder
+
 ### Changed
+
 - The deployment-configuration-processor version bumped to 1.10.0
 
 # [1.7.5] - 2023-12-11
+
 - Fixed API Gateway service integration credentials building
 
 # [1.7.4] - 2023-12-08
+
 - Fixed lambda event invoke config creating and updating
 
 # [1.7.3] - 2023-12-07
+
 - Fixed lambda deployment in extended prefix mode
 
 # [1.7.2] - 2023-11-14
+
 - Fixed SNS subscription deletion with SNS topic deletion
 - Fixed processing of retries for `InvalidParameterValueException`
 
 # [1.7.1] - 2023-11-14
+
 - Added waiting for IAM role creation
 
 # [1.7.0] - 2023-11-10
+
 - Implemented extended prefix mode
 
 # [1.6.0] - 2023-12-07
-- Added `max_retries` attribute setting for creating and updating 
-lambda configuration
+
+- Added `max_retries` attribute setting for creating and updating
+  lambda configuration
 
 # [1.5.0] - 2023-11-08
+
 ### Added
+
 - LambdaUrlConfig java annotation has been added to the aws-syndicate mvn plugin.
+
 ### Changed
+
 - deployment-configuration-processor version bumped to 1.9.0.
 
 # [1.4.0] - 2023-09-29
+
 - Add EventBridge Scheduler support
 
 # [1.3.4] - 2023-09-28
+
 - replace ignored pip install parameter `--python` with `python-version`
 
 # [1.3.3] - 2023-09-22
+
 - Set default lambda Python runtime to 3.10
 - Updated libraries to support Python 3.10 as a development tool:
   - `boto3` from 1.26.18 to 1.26.80
@@ -542,48 +618,59 @@ lambda configuration
   - `tqdm` from 4.19.5 to 4.65.2
 
 # [1.3.2] - 2023-09-20
+
 - Fixed ignored request parameters when creating api gateway's resource method using lambda integration
 
 # [1.3.1] - 2023-09-20
+
 - Add support Python 3.10 and Python 3.11
 
 # [1.3.0] - 2023-09-14
+
 - Added ability to use SSO credentials
 - Added parameter `aws_session_token` to `sdct.conf` for role assuming
 
 # [1.2.4] - 2023-04-13
+
 - Added `web_socker_api_gateway` resource type. Allows to deploy web-socket
   API with lambda integrations
 
 # [1.2.3] - 2023-05-15
+
 - Fixed resolving of available instance types for Windows
 
 # [1.2.2] - 2023-05-05
+
 - Resolve available instance types from `botocore` data
 
 # [1.2.1] - 2023-05-04
+
 - Added new supported EC2 instance types: `c7g`, `t4g`, `t3`
 
 # [1.2.0] - 2023-04-13
+
 - Added `transform` command that creates a CloudFormation or Terraform template based on the `build_meta` of your project
 
-
 ## [1.1.1] - 2023-04-11
-- improve python artifacts building process. By default, 
-  `manylinux2014_x86_64` is used for M1 and Windows. In case the platform 
-  is set and pip installation fails, the Syndicate will try to install 
+
+- improve python artifacts building process. By default,
+  `manylinux2014_x86_64` is used for M1 and Windows. In case the platform
+  is set and pip installation fails, the Syndicate will try to install
   a package the default way.
 
 ## [1.1.0] - 2022-12-07
+
 ### Added
-- `snap_start` support of Java-based lambda configurations of 
-`PublishedVersions` or `None` values.
+
+- `snap_start` support of Java-based lambda configurations of
+  `PublishedVersions` or `None` values.
 - `resourceGroup` annotation parameter to Java-based lambda.
 - Specify target AWS Lambda platform, python version and implementation to install dependencies
 
-
 ## [1.0.0] - 2021-06-11
+
 ### Changed
+
 - `init` command was replaced with `generate config`
 - Interface of command was improved, `access_key` and `secret_key` params made optional
 - Removed `account_id` param and provided ability to resolve it by STS or instance profile
@@ -608,7 +695,7 @@ lambda configuration
 - Added `minimum_compression_size` param to API gateway deployment_resource declaration. It enables payload compression for an API with given size;
 - Added lambda URL support;
 - Added lambda ephemeral storage support;
-- Added an ability to create DynamoDB in on-demand mode if `read_capacity` 
+- Added an ability to create DynamoDB in on-demand mode if `read_capacity`
   and `write_capacity` are not specified;
 - Describe an existing Api Gateway instead of creating a new one;
 - Added an ability to create models in API Gateway;
@@ -616,15 +703,18 @@ lambda configuration
 - Add lambda event-source-mapping filters support;
 - Added an ability to build lambda layers (similarly to lambdas)
 
-
 ## [0.9.6] - 2021-04-29
+
 ### Changed
+
 - Add AWS Batch support
 - Add external resources support
 - Add parameter binary_media_type for API Gateway resource type
 
 ## [0.9.5] - 2021-03-11
+
 ### Changed
+
 - Updated Python project examples
 - Added integration request parameters for API Gateway
 - Added request validator for API Gateway
@@ -633,32 +723,40 @@ lambda configuration
 - Update Java version in Travis builds
 
 ## [0.9.4] - 2020-10-16
-### Changed
-- Fixed the error related with absent parameter `session_duration` in `sdct.conf` 
 
+### Changed
+
+- Fixed the error related with absent parameter `session_duration` in `sdct.conf`
 
 ## [0.9.3] - 2020-10-13
-### Changed
-- Added parameter `session_duration` to `sdct.conf` for setting session duration while role assuming 
 
+### Changed
+
+- Added parameter `session_duration` to `sdct.conf` for setting session duration while role assuming
 
 ## [0.9.2] - 2020-07-28
+
 ### Changed
+
 - Fixed DynamoDB LSI check while building bundle
 - Fixed deployment of CloudWatch Rules
 
-
 ## [0.9.1] - 2020-07-20
+
 ### Added
+
 - Add required mark (asterisk) for required parameters in 'Help' section for `syndicate generate lambda` and `syndicate generate project` commands
 - Add validation for the empty `lambda_name` parameter in `syndicate generate lambda` command
 
 ### Changed
+
 - Removed `traceback` from response after attempting to generate lambda without `project_path` parameter by `syndicate generate lambda` command
 - Remove `traceback` from response after attempting to generate lambda for non exist project by `syndicate generate lambda` command
 
 ## [0.9.0] - 2020-04-06
+
 ### Added
+
 - Syndicate now supports configurations in YAML: syndicate.yml and syndicate_aliases.yml; The old ones (sdct.conf, sdct_alises.conf) are still supported.
 - Syndicate configuration generation. Command `syndicate init --help`
 - Python/Java/NodeJS project generation. Command `syndicate generate project --help`
@@ -666,61 +764,81 @@ lambda configuration
 - All commands from group `generate` and the command `syndicate init` are able to be executed without provided `SDCT_CONF` variable
 
 ### Changed
+
 - All bundles now are stored to `$SDCT_CONF/bundles`folder.
 
-
 ## [0.8.5] - 2020-03-18
+
 ### Added
+
 - Version option. 'syndicate --version' is now available.
 - Docs for commands.
+
 ### Changed
+
 - fixed an issue of 'The role defined for the function cannot be assumed by Lambda' while creating lambda right after the role for the lambda was created. https://github.com/epam/aws-syndicate/issues/63
 
-
 ## [0.8.4] - 2020-03-06
+
 ### Added
+
 - Lambda provisioned concurrency configuration.
 - LambdaProvisionedConcurrency java annotation added aws-syndicate mvn plugin.
 - deployment-configuration-processor version bump to 1.5.8.
+
 ### Changed
+
 - Lambda concurrency configuration field renamed in lambda_config.json from concurrency to max_concurrency.
 
 ## [0.8.3] - 2019-06-12
+
 ### Added
+
 - Generation meta for Lambda Layers.
 
 ### Changed
+
 - Lambda layer attribute renamed: fileName -> deployment_package.
-- Fixed filters for resources in the 'clean' command. 
+- Fixed filters for resources in the 'clean' command.
 
 ### Removed
+
 - The 'publish_lambda_version' command. 'update' should be used instead.
 
 ## [0.8.2] - 2019-22-10
+
 ### Added
+
 - Command 'update'. Should be used for infrastructure update instead of 'publish_lambda_version'.
 - The 'replace_output' flag to 'deploy' and 'update' commands.
 
 ### Changed
+
 - The 'publish_lambda_version' command is not recommended to use.
 - Add check for existing deploy name for commands 'deploy', 'update'.
 - Improved log messages.
 
 ### Removed
+
 - No removals
 
 ## [0.8.0] - 2019-22-10
+
 ### Added
+
 - NodeJS runtime supported.
 - Implemented Lambda Layers deployment from meta.
-- The 'force' flag to 'upload_bundle', 'copy_bundle', 'build_bundle' commands. 
+- The 'force' flag to 'upload_bundle', 'copy_bundle', 'build_bundle' commands.
 
 ### Changed
+
 - Lambda layers integration while lambda creation.
 - Command renamed: mvn_compile_java -> assemble_java_mvn.
 
 ### Removed
+
 - No removals
 
 ## [0.7.0] - 2019-02-1
-Initial version. See README. 
+
+Initial version. See README.
