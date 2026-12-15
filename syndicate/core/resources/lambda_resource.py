@@ -585,21 +585,20 @@ class LambdaResource(BaseResource):
         _LOG.info(f'Lambda describe result: {response}')
         alias_name = meta.get('alias')
         publish_version = meta.get('publish_version', False)
-        updated_version = '$LATEST'
-        if publish_version:
-            updated_version = _matching_published_version(
-                current=response['Configuration'],
-                versions=self.lambda_conn.versions_list(name),
+        # An update publishes a version regardless of 'publish_version'
+        updated_version = _matching_published_version(
+            current=response['Configuration'],
+            versions=self.lambda_conn.versions_list(name),
+        )
+        if updated_version is None:
+            published = self.lambda_conn.publish_version(
+                function_name=name,
+                code_sha_256=response['Configuration']['CodeSha256'],
             )
-            if updated_version is None:
-                published = self.lambda_conn.publish_version(
-                    function_name=name,
-                    code_sha_256=response['Configuration']['CodeSha256'],
-                )
-                updated_version = published['Version']
-                _LOG.info(f'Version {updated_version} for lambda {name} published')
-            else:
-                _LOG.info(f'Reusing version {updated_version} for lambda {name}')
+            updated_version = published['Version']
+            _LOG.info(f'Version {updated_version} for lambda {name} published')
+        else:
+            _LOG.info(f'Reusing version {updated_version} for lambda {name}')
 
         aliases = list(
             self.lambda_conn.get_aliases(function_name=name).keys()

@@ -9,15 +9,16 @@ from syndicate.connection.lambda_connection import LambdaConnection
 
 class TestLambdaUpdate(unittest.TestCase):
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
-    def test_publish_only_when_requested_and_changed(self, _config):
+    def test_publish_only_when_changed(self, _config):
         for publish, alias, previous, expected in (
-                (False, None, [], '$LATEST'),
+                (False, None, [], '2'),
                 (True, None, [], '2'),
-                (False, 'test', [], '$LATEST'),
+                (False, 'test', [], '2'),
                 (True, 'test', [], '2'),
-                (None, None, [], '$LATEST'),
-                (None, 'test', [], '$LATEST'),
+                (None, None, [], '2'),
+                (None, 'test', [], '2'),
                 (True, 'test', [{'Version': '1', 'CodeSha256': 'hash'}], '1'),
+                (None, 'test', [{'Version': '1', 'CodeSha256': 'hash'}], '1'),
                 (True, None, [{'Version': '1', 'CodeSha256': 'old'}], '2')):
             with self.subTest(publish=publish, alias=alias, previous=previous):
                 resource = MagicMock()
@@ -44,8 +45,6 @@ class TestLambdaUpdate(unittest.TestCase):
 
                 self.assertFalse(conn.update_code_source.call_args.kwargs['publish_version'])
                 conn.update_lambda_configuration.assert_called_once()
-                if not publish:
-                    conn.versions_list.assert_not_called()
                 if expected == '2':
                     conn.publish_version.assert_called_once_with(
                         function_name='probe', code_sha_256='hash')
