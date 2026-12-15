@@ -3,6 +3,15 @@ name: Build and Run Tests by Maven
 
 on:
   workflow_call:
+    inputs:
+      full-matrix:
+        description: Build on every OS/JDK/distribution combination. When false, only ubuntu + Corretto 17 is used.
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 jobs:
   build-java:
@@ -11,14 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
-        jdk: [ 17, 21 ]
-        distribution: [ corretto, oracle ]
+        os: ${{ fromJSON(inputs.full-matrix && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        jdk: ${{ fromJSON(inputs.full-matrix && '[17, 21]' || '[17]') }}
+        distribution: ${{ fromJSON(inputs.full-matrix && '["corretto", "oracle"]' || '["corretto"]') }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up JDK ${{ matrix.jdk }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.jdk }}
           distribution: ${{ matrix.distribution }}

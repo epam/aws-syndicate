@@ -16,6 +16,9 @@ on:
         value: ${{ jobs.build-package.outputs.dist }}
 
 
+permissions:
+  contents: read
+
 jobs:
   build-package:
     name: Build and Verify package
@@ -24,12 +27,12 @@ jobs:
       dist: ${{ steps.setter.outputs.dist }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         id: python-bavp
         with:
           python-version: '3.10'
@@ -64,7 +67,7 @@ jobs:
         working-directory: ${{ inputs.path }}
 
       - name: Upload built artifacts.
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Packages
           path: /tmp/bavp/dist/*
@@ -107,7 +110,7 @@ jobs:
           echo ----- End of Metadata  -----
 
       - name: Upload metadata
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Package Metadata
           path: /tmp/bavp/dist/out/sdist/*/PKG-INFO
@@ -130,7 +133,7 @@ jobs:
           '
 
       - name: Upload PyPI README
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PyPI README
           path: /tmp/bavp/dist/out/sdist/PyPI-README.*

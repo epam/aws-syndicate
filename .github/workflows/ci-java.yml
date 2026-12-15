@@ -19,6 +19,9 @@ on:
     types:
       - published
 
+permissions:
+  contents: read
+
 jobs:
   maven:
     if: >
@@ -27,42 +30,9 @@ jobs:
       github.event_name == 'release' && github.event.action == 'published' ||
       github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository
     uses: ./.github/workflows/maven.yml
-
-
-  check-modified-files:
-    if: >
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository ||
-      github.event_name == 'push' && github.ref == 'refs/heads/master' ||
-      github.event_name == 'release' && github.event.action == 'published' ||
-      github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
-    outputs:
-      files_modified: ${{ steps.check_files.outputs.run_publish_steps }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Check modified files
-        id: check_files
-        run: |
-          git fetch origin master
-          changed_files=$(git diff --name-only HEAD^)
-          echo "Changed files: ${changed_files}"
-          checked_directory="plugin/"
-          for file in ${changed_files}
-          do
-            if [[ ${file} == ${checked_directory}* ]]
-            then
-              echo "Target directory was modified."
-              echo "run_publish_steps=true" >>$GITHUB_OUTPUT
-              exit 0
-            fi
-          done
-          echo "Target directory was not modified."
-          echo "run_publish_steps=false" >>$GITHUB_OUTPUT
-          echo "dist=/tmp/bavp/dist" >>$GITHUB_OUTPUT
-        shell: bash
+    with:
+      # Full OS/JDK matrix for PRs only; publish runs use a single build to reduce load on Maven Central.
+      full-matrix: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' }}
 
   check-modified-release-files:
     runs-on: ubuntu-latest
@@ -74,7 +44,7 @@ jobs:
       files_modified: ${{ steps.check_files.outputs.run_publish_steps }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Check modified files
@@ -104,42 +74,39 @@ jobs:
   release-snapshot-to-maven-central:
     name: Publish SNAPSHOT package to MavenCentral
     environment: release-snapshot
-    needs: [maven, check-modified-files]
+    needs: [maven]
     runs-on: ubuntu-latest
+    # The push trigger is already filtered by `paths: plugin/**`, so no extra change detection is needed.
     if: >
       github.repository == 'epam/aws-syndicate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/master' &&
-      needs.check-modified-files.outputs.files_modified == 'true'
+      github.ref == 'refs/heads/master'
+    concurrency:
+      group: publish-snapshot-to-maven-central
+      cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Maven Central Repository
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'corretto'
-          server-id: ossrh
+          server-id: central
           server-username: OSS_SONATYPE_USERNAME
           server-password: OSS_SONATYPE_TOKEN
           cache: 'maven'
           settings-path: ${{ github.workspace }}
       - name: Set SNAPSHOT in version
         run: |
-          gpg --version
           syndicate_plugin_version=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file ./plugin/pom.xml | xargs) 
-          mvn versions:set -DnewVersion="${syndicate_plugin_version}-SNAPSHOT" --file ./plugin/pom.xml
-          mvn versions:commit --file ./plugin/pom.xml
-      - name: Build with Maven
-        run: mvn -B package --file ./plugin/pom.xml
+          mvn org.codehaus.mojo:versions-maven-plugin:2.26.0:set -DnewVersion="${syndicate_plugin_version}-SNAPSHOT" --file ./plugin/pom.xml
+          mvn org.codehaus.mojo:versions-maven-plugin:2.26.0:commit --file ./plugin/pom.xml
       - name: Deploy development version binaries (Snapshots)
         env:
           OSS_SONATYPE_USERNAME: ${{ secrets.OSSRH_USERNAME  }}
           OSS_SONATYPE_TOKEN: ${{ secrets.OSSRH_TOKEN }}
-        run: |
-          echo Checking variables ${{ secrets.OSSRH_USERNAME }}
-          cat $GITHUB_WORKSPACE/settings.xml
-          mvn clean deploy -B --file ./plugin/pom.xml --settings $GITHUB_WORKSPACE/settings.xml
+        run: mvn -B clean deploy --file ./plugin/pom.xml --settings $GITHUB_WORKSPACE/settings.xml
 
   # Upload to MavenCentral on every GitHub Release
   release-to-maven-central:
@@ -152,11 +119,14 @@ jobs:
       github.event_name == 'release' &&
       github.event.action == 'published' &&
       needs.check-modified-release-files.outputs.files_modified == 'true'
+    concurrency:
+      group: publish-release-to-maven-central
+      cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Maven Central Repository
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'corretto'
@@ -166,15 +136,11 @@ jobs:
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           gpg-passphrase: GPG_PASSPHRASE
           cache: 'maven'
-      - name: Build with Maven
-        run: mvn -B package --file ./plugin/pom.xml
       - name: Publish to Maven Central
         run: |
-          # -U force updates just to make sure we are using latest dependencies
           # -B Batch mode (do not ask for user input), just in case
           # -P activate profile
-          gpg --version
-          mvn -U -B clean deploy -P release --file ./plugin/pom.xml
+          mvn -B clean deploy -P release --file ./plugin/pom.xml
         env:
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
           MAVEN_USERNAME: ${{ secrets.OSSRH_USERNAME }}
