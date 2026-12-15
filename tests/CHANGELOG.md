@@ -3,6 +3,7 @@
 - Added a unit test to verify that Lambda configuration updates complete before version publication
 - Added unit tests for Lambda version publication on update with and without an alias, for every `publish_version` value
 - Added regression tests for repeated Lambda updates, configuration-only changes and paginated version lists
+- Added tests for alias updates when a new or reused Lambda version becomes active, fails or stays pending until timeout
 - Added a `lambda_configuration` smoke check to verify memory and timeout on `$LATEST` and the configured Lambda alias
 
 ## 2026-07-31

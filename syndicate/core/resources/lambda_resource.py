@@ -604,6 +604,14 @@ class LambdaResource(BaseResource):
         else:
             _LOG.info(f'Reusing version {updated_version} for lambda {name}')
 
+        if alias_name:
+            # A published version can still be pending after $LATEST is ready.
+            _LOG.info(f'Waiting for version {updated_version} of {name} '
+                      f'to become active before setting alias {alias_name}')
+            version_waiter = self.lambda_conn.get_waiter(
+                'published_version_active')
+            version_waiter.wait(FunctionName=name, Qualifier=updated_version)
+
         aliases = list(
             self.lambda_conn.get_aliases(function_name=name).keys()
         )
