@@ -55,6 +55,8 @@ public @interface LambdaHandler {
 
     int memory() default 1024;
 
+    int ephemeralStorage() default 512;
+
     RegionScope regionScope() default RegionScope.DEFAULT;
 
     String[] subnetsIds() default {};

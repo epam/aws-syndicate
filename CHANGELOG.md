@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed Java plugin SNAPSHOT publishing to Maven Central (added Central Portal snapshot repository)
 - Updated GitHub Actions to the latest major versions and improved CI workflows (reduced build matrix for publish runs, least-privilege permissions, removed redundant steps)
 - Extended Dependabot configuration to Maven and pip dependencies
+- Java plugin version bumped up to 1.17.3
+- Changed Java plugin version to the '1.17.3' in the Java Lambda template and Java Lambda examples
+- Added Java 25 support for Java Lambdas
+- Added ephemeral storage support for Java Lambdas
 
 # [1.22.1] - 2026-12-11
 - Removed an unnecessary Maven dependencies from the Java plugin and bumped its version to 1.17.2.
