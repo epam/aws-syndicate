@@ -90,11 +90,12 @@ def _comparable_configuration(configuration):
 
 
 def _matching_published_version(current, versions):
+    published = [v for v in versions if v['Version'].isdigit()]
+    if not published:
+        return None
     # Only reuse the newest version. A rollback should publish a new version.
-    last = max((v for v in versions if v['Version'].isdigit()),
-               key=lambda v: int(v['Version']), default=None)
-    if last and (_comparable_configuration(current) ==
-                 _comparable_configuration(last)):
+    last = max(published, key=lambda v: int(v['Version']))
+    if _comparable_configuration(current) == _comparable_configuration(last):
         return last['Version']
     return None
 
