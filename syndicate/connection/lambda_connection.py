@@ -408,7 +408,10 @@ class LambdaConnection(object):
             versions.extend(response['Versions'])
         marker = response.get('NextMarker')
         while marker:
-            response = self.client.list_versions_by_function(Marker=marker)
+            response = self.client.list_versions_by_function(
+                FunctionName=function_name,
+                Marker=marker,
+            )
             if 'Versions' in response:
                 versions.extend(response['Versions'])
             marker = response.get('NextMarker')

@@ -60,14 +60,18 @@ def process_steps(stage_info: dict[str, List[dict]],
                         'lambda_paths', []),
                     appsync_path=stage_info.get('update_content', {}).get(
                         'appsync_path', [])):
-                    build_command = ['syndicate', 'build', '--bundle_name',
-                                     BUNDLE_NAME, '--force-upload']
-                    if verbose:
-                        build_command.append('--verbose')
-                    print(f'Run command: {build_command}')
-                    subprocess.run(build_command, check=False,
-                                   env=os.environ.copy(),
-                                   capture_output=True, text=True)
+                build_command = ['syndicate', 'build', '--bundle-name',
+                                 BUNDLE_NAME, '--force-upload']
+                if verbose:
+                    build_command.append('--verbose')
+                print(f'Run command: {build_command}')
+                build = subprocess.run(build_command, capture_output=True,
+                                       encoding='utf-8')
+                if build.returncode:
+                    print(build.stdout, build.stderr)
+                    validation_steps[STAGE_PASSED_REPORT_PARAM] = False
+                    result.append(validation_steps)
+                    continue
 
         print(f'Run command: {command_to_execute}')
         exec_result = subprocess.run(command_to_execute, check=False,

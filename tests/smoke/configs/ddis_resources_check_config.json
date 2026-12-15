@@ -1012,6 +1012,18 @@
               ]
             },
             {
+              "index": 11,
+              "name": "lambda_configuration",
+              "description": "Check Lambda memory and timeout on $LATEST and the alias",
+              "functions": {
+                "sdct-at-nodejs-lambda": {
+                  "MemorySize": 128,
+                  "Timeout": 100
+                }
+              },
+              "depends_on": [1]
+            },
+            {
               "index": 8,
               "name": "lambda_env_existence",
               "description": "Check if lambda environment variables exist",
@@ -1250,6 +1262,18 @@
                 1,
                 4
               ]
+            },
+            {
+              "index": 11,
+              "name": "lambda_configuration",
+              "description": "Check Lambda memory and timeout on $LATEST and the alias",
+              "functions": {
+                "sdct-at-nodejs-lambda": {
+                  "MemorySize": 512,
+                  "Timeout": 200
+                }
+              },
+              "depends_on": [1]
             },
             {
               "index": 6,

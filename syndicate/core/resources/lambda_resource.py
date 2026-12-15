@@ -72,6 +72,30 @@ _DOTNET_LAMBDA_SHARED_STORE_ENV = {
 }
 
 
+def _matching_published_version(current, versions):
+    # Only reuse the newest version. A rollback should publish a new version.
+    last = max((v for v in versions if v['Version'].isdigit()),
+               key=lambda v: int(v['Version']), default=None)
+    if not last or current['CodeSha256'] != last['CodeSha256']:
+        return None
+
+    # Exclude revision, timestamps, runtime status and SnapStart optimization
+    # status, which can differ between $LATEST and a published version.
+    fields = (
+        'Runtime', 'Role', 'Handler', 'Description', 'Timeout', 'MemorySize',
+        'VpcConfig', 'DeadLetterConfig', 'Environment', 'KMSKeyArn',
+        'TracingConfig', 'Layers', 'FileSystemConfigs', 'PackageType',
+        'ImageConfigResponse', 'Architectures', 'EphemeralStorage',
+        'LoggingConfig', 'CapacityProviderConfig', 'DurableConfig', 'TenancyConfig'
+    )
+    if any(current.get(k) != last.get(k) for k in fields):
+        return None
+    if (current.get('SnapStart', {}).get('ApplyOn') !=
+            last.get('SnapStart', {}).get('ApplyOn')):
+        return None
+    return last['Version']
+
+
 class LambdaResource(BaseResource):
 
     def __init__(self, lambda_conn, s3_conn, cw_logs_conn, sns_res, sns_conn,
@@ -476,13 +500,15 @@ class LambdaResource(BaseResource):
             raise ResourceNotFoundError(f"'{name}' lambda does not exist.")
         old_conf = response['Configuration']
 
-        publish_version = meta.get('publish_version', False)
-
         self.lambda_conn.update_code_source(
             lambda_name=name,
             s3_bucket=self.deploy_target_bucket,
             s3_key=key_compound,
-            publish_version=publish_version)
+            publish_version=False)
+
+        # Publish only after both code and configuration are ready.
+        waiter = self.lambda_conn.get_waiter('function_updated_v2')
+        waiter.wait(FunctionName=name)
 
         role_name = meta['iam_role_name']
         role_arn = self.iam_conn.check_if_role_exists(role_name)
@@ -492,8 +518,7 @@ class LambdaResource(BaseResource):
         handler = if_updated(meta.get('func_name'), old_conf.get('Handler'))
         env_vars = meta.get('env_variables', {})
         timeout = if_updated(meta.get('timeout'), old_conf.get('Timeout'))
-        memory_size = if_updated(meta.get('memory_size'),
-                                 old_conf.get('MemorySize'))
+        memory_size = if_updated(meta['memory'], old_conf.get('MemorySize'))
 
         old_subnets, old_security_groups, _ = self.lambda_conn.retrieve_vpc_config(
             old_conf)
@@ -550,11 +575,7 @@ class LambdaResource(BaseResource):
         )
         _LOG.info(f'Lambda configuration has been updated')
 
-        # It seems to me that the waiter is not necessary here, the method
-        # lambda_conn.update_lambda_configuration is the one that actually
-        # waits. But still it does not make it worse :)
-        _LOG.info(f'Initializing function updated waiter for {name}')
-        waiter = self.lambda_conn.get_waiter('function_updated_v2')
+        _LOG.info(f'Waiting for configuration update for {name}')
         waiter.wait(FunctionName=name)
         _LOG.info(f'Waiting has finished')
 
@@ -562,15 +583,24 @@ class LambdaResource(BaseResource):
 
         response = self.lambda_conn.get_function(name)
         _LOG.info(f'Lambda describe result: {response}')
-        code_sha_256 = response['Configuration']['CodeSha256']
-        publish_ver_response = self.lambda_conn.publish_version(
-            function_name=name,
-            code_sha_256=code_sha_256)
-        updated_version = publish_ver_response['Version']
-        _LOG.info(
-            f'Version {updated_version} for lambda {name} published')
-
         alias_name = meta.get('alias')
+        publish_version = meta.get('publish_version', False)
+        updated_version = '$LATEST'
+        if publish_version:
+            updated_version = _matching_published_version(
+                current=response['Configuration'],
+                versions=self.lambda_conn.versions_list(name),
+            )
+            if updated_version is None:
+                published = self.lambda_conn.publish_version(
+                    function_name=name,
+                    code_sha_256=response['Configuration']['CodeSha256'],
+                )
+                updated_version = published['Version']
+                _LOG.info(f'Version {updated_version} for lambda {name} published')
+            else:
+                _LOG.info(f'Reusing version {updated_version} for lambda {name}')
+
         aliases = list(
             self.lambda_conn.get_aliases(function_name=name).keys()
         )
