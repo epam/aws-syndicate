@@ -71,6 +71,23 @@ class TestLambdaUpdate(unittest.TestCase):
         versions[1]['MemorySize'] = 128
         self.assertIsNone(_matching_published_version(current, versions))
 
+    def test_ignore_only_volatile_fields_when_comparing_versions(self):
+        current = dict(
+            Version='$LATEST', CodeSha256='same', RevisionId='a',
+            FunctionArn='arn:probe', State='Active', LastModified='later',
+            LastUpdateStatus='Successful', RuntimeVersionConfig={'Arn': 'a'},
+            SnapStart={'ApplyOn': 'PublishedVersions',
+                       'OptimizationStatus': 'Off'})
+        last = dict(
+            Version='1', CodeSha256='same', RevisionId='b',
+            FunctionArn='arn:probe:1', State='Pending', LastModified='earlier',
+            SnapStart={'ApplyOn': 'PublishedVersions',
+                       'OptimizationStatus': 'On'})
+        self.assertEqual(_matching_published_version(current, [last]), '1')
+        # A setting unknown to syndicate must not be ignored
+        self.assertIsNone(_matching_published_version(
+            dict(current, NewAwsSetting='on'), [last]))
+
     def test_version_pagination_keeps_function_name(self):
         conn = MagicMock()
         request = conn.client.list_versions_by_function

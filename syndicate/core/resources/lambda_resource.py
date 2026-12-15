@@ -72,28 +72,31 @@ _DOTNET_LAMBDA_SHARED_STORE_ENV = {
 }
 
 
+# Can differ between $LATEST and a published version without a real change
+_VOLATILE_CONFIGURATION_FIELDS = {
+    'FunctionArn', 'Version', 'MasterArn', 'RevisionId', 'LastModified',
+    'State', 'StateReason', 'StateReasonCode', 'LastUpdateStatus',
+    'LastUpdateStatusReason', 'LastUpdateStatusReasonCode',
+    'RuntimeVersionConfig'
+}
+
+
+def _comparable_configuration(configuration):
+    result = {k: v for k, v in configuration.items()
+              if k not in _VOLATILE_CONFIGURATION_FIELDS}
+    # SnapStart optimization status differs, only the setting itself matters
+    result['SnapStart'] = configuration.get('SnapStart', {}).get('ApplyOn')
+    return result
+
+
 def _matching_published_version(current, versions):
     # Only reuse the newest version. A rollback should publish a new version.
     last = max((v for v in versions if v['Version'].isdigit()),
                key=lambda v: int(v['Version']), default=None)
-    if not last or current['CodeSha256'] != last['CodeSha256']:
-        return None
-
-    # Exclude revision, timestamps, runtime status and SnapStart optimization
-    # status, which can differ between $LATEST and a published version.
-    fields = (
-        'Runtime', 'Role', 'Handler', 'Description', 'Timeout', 'MemorySize',
-        'VpcConfig', 'DeadLetterConfig', 'Environment', 'KMSKeyArn',
-        'TracingConfig', 'Layers', 'FileSystemConfigs', 'PackageType',
-        'ImageConfigResponse', 'Architectures', 'EphemeralStorage',
-        'LoggingConfig', 'CapacityProviderConfig', 'DurableConfig', 'TenancyConfig'
-    )
-    if any(current.get(k) != last.get(k) for k in fields):
-        return None
-    if (current.get('SnapStart', {}).get('ApplyOn') !=
-            last.get('SnapStart', {}).get('ApplyOn')):
-        return None
-    return last['Version']
+    if last and (_comparable_configuration(current) ==
+                 _comparable_configuration(last)):
+        return last['Version']
+    return None
 
 
 class LambdaResource(BaseResource):
