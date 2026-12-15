@@ -226,7 +226,7 @@ def lambda_trigger_handler(triggers: dict, **kwargs) -> bool | dict:
     return invalid_lambdas if invalid_lambdas else True
 
 
-def lambda_configuration_handler(functions: dict, **kwargs):
+def lambda_configuration_handler(functions: dict, **kwargs) -> bool | dict:
     mismatches = {}
     alias = (read_syndicate_aliases() or {}).get('lambdas_alias_name')
     for name, expected in functions.items():

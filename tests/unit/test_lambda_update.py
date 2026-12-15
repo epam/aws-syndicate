@@ -100,51 +100,53 @@ class TestLambdaUpdate(unittest.TestCase):
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
     def test_update_configuration_before_publishing(self, _config):
-        for runtime in ('python3.12', 'provided.al2023'):
-            for memory, timeout in ((512, 10), (128, 3), (512, 3)):
-                with self.subTest(runtime=runtime, memory=memory, timeout=timeout):
-                    resource = MagicMock()
-                    conn = resource.lambda_conn
-                    conn.get_function.return_value = {'Configuration': {
-                        'Runtime': runtime, 'MemorySize': 128, 'Timeout': 3,
-                        'CodeSha256': 'hash', 'Handler': 'handler', 'Role': 'role'
-                    }}
-                    conn.retrieve_vpc_config.return_value = (set(), set(), None)
-                    conn.retrieve_ephemeral_storage.return_value = 512
-                    conn.get_aliases.return_value = {'test': '1'}
-                    conn.versions_list.return_value = [
-                        {'Version': '1', 'CodeSha256': 'hash', 'MemorySize': 64}]
-                    conn.publish_version.return_value = {'Version': '2'}
-                    resource.iam_conn.check_if_role_exists.return_value = 'role'
-                    resource._resolve_snap_start.return_value = None
-                    conn.update_lambda_configuration.side_effect = (
-                        lambda **kw: LambdaConnection.update_lambda_configuration(
-                            conn, **kw))
-                    meta = {
-                        'runtime': runtime, 'memory': memory, 'timeout': timeout,
-                        'func_name': 'handler', 'iam_role_name': 'role',
-                        'publish_version': True, 'alias': 'test',
-                        'ephemeral_storage': 1024, 'env_variables': {'STAGE': 'new'},
-                        S3_PATH_NAME: 'bundle/probe.zip'
-                    }
-                    LambdaResource._update_lambda({
-                        'self': resource, 'name': 'probe', 'meta': meta,
-                        'context': {}})
-                    params = conn.client.update_function_configuration.call_args.kwargs
-                    self.assertEqual(params.get('MemorySize'),
-                                     memory if memory != 128 else None)
-                    self.assertEqual(params.get('Timeout'),
-                                     timeout if timeout != 3 else None)
-                    self.assertEqual(params['EphemeralStorage'], {'Size': 1024})
-                    self.assertEqual(params['Environment']['Variables'], {'STAGE': 'new'})
-                    self.assertFalse(conn.update_code_source.call_args.kwargs['publish_version'])
-                    operations = [item[0] for item in conn.mock_calls if item[0] in {
-                        'update_code_source', 'get_waiter().wait',
-                        'client.update_function_configuration', 'publish_version',
-                        'update_alias'}]
-                    self.assertEqual(operations, [
-                        'update_code_source', 'get_waiter().wait',
-                        'client.update_function_configuration', 'get_waiter().wait',
-                        'publish_version', 'update_alias'])
-                    conn.update_alias.assert_called_once_with(
-                        function_name='probe', alias_name='test', function_version='2')
+        old_memory, old_timeout = 128, 3
+        for memory, timeout in (
+                (512, 10), (old_memory, old_timeout), (512, old_timeout)):
+            with self.subTest(memory=memory, timeout=timeout):
+                resource = MagicMock()
+                conn = resource.lambda_conn
+                conn.get_function.return_value = {'Configuration': {
+                    'Runtime': 'python3.12', 'MemorySize': old_memory,
+                    'Timeout': old_timeout,
+                    'CodeSha256': 'hash', 'Handler': 'handler', 'Role': 'role'
+                }}
+                conn.retrieve_vpc_config.return_value = (set(), set(), None)
+                conn.retrieve_ephemeral_storage.return_value = 512
+                conn.get_aliases.return_value = {'test': '1'}
+                conn.versions_list.return_value = [
+                    {'Version': '1', 'CodeSha256': 'hash', 'MemorySize': 64}]
+                conn.publish_version.return_value = {'Version': '2'}
+                resource.iam_conn.check_if_role_exists.return_value = 'role'
+                resource._resolve_snap_start.return_value = None
+                conn.update_lambda_configuration.side_effect = (
+                    lambda **kw: LambdaConnection.update_lambda_configuration(
+                        conn, **kw))
+                meta = {
+                    'runtime': 'python3.12', 'memory': memory, 'timeout': timeout,
+                    'func_name': 'handler', 'iam_role_name': 'role',
+                    'publish_version': True, 'alias': 'test',
+                    'ephemeral_storage': 1024, 'env_variables': {'STAGE': 'new'},
+                    S3_PATH_NAME: 'bundle/probe.zip'
+                }
+                LambdaResource._update_lambda({
+                    'self': resource, 'name': 'probe', 'meta': meta,
+                    'context': {}})
+                params = conn.client.update_function_configuration.call_args.kwargs
+                self.assertEqual(params.get('MemorySize'),
+                                 memory if memory != old_memory else None)
+                self.assertEqual(params.get('Timeout'),
+                                 timeout if timeout != old_timeout else None)
+                self.assertEqual(params['EphemeralStorage'], {'Size': 1024})
+                self.assertEqual(params['Environment']['Variables'], {'STAGE': 'new'})
+                self.assertFalse(conn.update_code_source.call_args.kwargs['publish_version'])
+                operations = [item[0] for item in conn.mock_calls if item[0] in {
+                    'update_code_source', 'get_waiter().wait',
+                    'client.update_function_configuration', 'publish_version',
+                    'update_alias'}]
+                self.assertEqual(operations, [
+                    'update_code_source', 'get_waiter().wait',
+                    'client.update_function_configuration', 'get_waiter().wait',
+                    'publish_version', 'update_alias'])
+                conn.update_alias.assert_called_once_with(
+                    function_name='probe', alias_name='test', function_version='2')

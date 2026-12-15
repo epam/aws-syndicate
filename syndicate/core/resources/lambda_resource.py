@@ -81,7 +81,7 @@ _VOLATILE_CONFIGURATION_FIELDS = {
 }
 
 
-def _comparable_configuration(configuration):
+def _comparable_configuration(configuration: dict) -> dict:
     result = {k: v for k, v in configuration.items()
               if k not in _VOLATILE_CONFIGURATION_FIELDS}
     # SnapStart optimization status differs, only the setting itself matters
@@ -89,7 +89,8 @@ def _comparable_configuration(configuration):
     return result
 
 
-def _matching_published_version(current, versions):
+def _matching_published_version(current: dict,
+                                versions: list[dict]) -> Optional[str]:
     published = [v for v in versions if v['Version'].isdigit()]
     if not published:
         return None
@@ -510,7 +511,7 @@ class LambdaResource(BaseResource):
             s3_key=key_compound,
             publish_version=False)
 
-        # Publish only after both code and configuration are ready.
+        # AWS rejects a configuration update while the code update is in progress
         waiter = self.lambda_conn.get_waiter('function_updated_v2')
         waiter.wait(FunctionName=name)
 
@@ -588,7 +589,6 @@ class LambdaResource(BaseResource):
         response = self.lambda_conn.get_function(name)
         _LOG.info(f'Lambda describe result: {response}')
         alias_name = meta.get('alias')
-        publish_version = meta.get('publish_version', False)
         # An update publishes a version regardless of 'publish_version'
         updated_version = _matching_published_version(
             current=response['Configuration'],
@@ -649,6 +649,7 @@ class LambdaResource(BaseResource):
                 self.lambda_conn.delete_url_config(
                     function_name=name, qualifier=alias_name)
 
+        publish_version = meta.get('publish_version', False)
         arn = self.build_lambda_arn_with_alias(response, alias_name) \
             if publish_version or alias_name else \
             response['Configuration']['FunctionArn']

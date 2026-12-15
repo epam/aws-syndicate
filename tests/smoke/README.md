@@ -247,6 +247,20 @@ Afterwards, the original configs return the original content. Example:
           }
         }
         ```
+- `lambda_configuration` - Checks Lambda configuration on `$LATEST` and on the alias from `lambdas_alias_name`, if it is set.
+  - parameters:
+    - `functions` (dict) [REQUIRED] - Lambda name to expected fields of the AWS `GetFunctionConfiguration` response.
+        structure:
+        ```json5
+        {
+          "functions": {
+            "$LAMBDA_NAME": {
+              "MemorySize": 512,
+              "Timeout": 200
+            }
+          }
+        }
+        ```
 - `lambda_env_existence` - Checks whether lambdas has specific environment variables. 
   - parameters:
     - `env_variables` (dict) [REQUIRED] - Information about lambdas to check. `*` in env value means value does 
