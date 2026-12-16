@@ -57,6 +57,7 @@ public final class LambdaConfigurationFactory {
                 .withVersion(version).withRole(lambdaHandler.roleName()).withFunction(function.toString())
                 .withRegionScope(lambdaHandler.regionScope()).withPackageName(packageName)
                 .withMemory(lambdaHandler.memory()).withTimeout(lambdaHandler.timeout())
+                .withEphemeralStorage(lambdaHandler.ephemeralStorage())
                 .withRuntime(lambdaHandler.runtime()).withResourceType(ResourceType.LAMBDA)
                 .withArchitectures(new Architecture[]{lambdaHandler.architecture()})
                 .withLogsExpirations(lambdaHandler.logsExpiration().getValue())

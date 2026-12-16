@@ -342,6 +342,7 @@ RUNTIME_PATH_RESOLVER = {
     'java11': _populate_s3_path_java,
     'java17': _populate_s3_path_java,
     'java21': _populate_s3_path_java,
+    'java25': _populate_s3_path_java,
     'nodejs18.x': _populate_s3_path_python_node_dotnet,
     'nodejs20.x': _populate_s3_path_python_node_dotnet,
     'nodejs22.x': _populate_s3_path_python_node_dotnet,

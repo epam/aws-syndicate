@@ -28,6 +28,7 @@ public enum DeploymentRuntime {
     JAVA11("java11"),
     JAVA17("java17"),
     JAVA21("java21"),
+    JAVA25("java25"),
     PYTHON("python2.7"),
     NODEJS43("nodejs4.3"),
     NODEJS("nodejs");
