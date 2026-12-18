@@ -97,7 +97,7 @@ class TestLambdaUpdate(unittest.TestCase):
                     conn, params = self._prepare_update()
                     params['meta']['alias'] = 'test'
                     conn.get_aliases.return_value = {
-                        'test': {'FunctionVersion': '1'}
+                        'test': {'FunctionVersion': '1', 'RevisionId': 'rev-1'}
                     }
                     version = {'Version': '2', 'CodeSha256': 'hash'}
                     conn.versions_list.return_value = [version] if reuse else []
@@ -108,7 +108,7 @@ class TestLambdaUpdate(unittest.TestCase):
                         LambdaResource._update_lambda(params)
                         conn.update_alias.assert_called_once_with(
                             function_name='probe', alias_name='test',
-                            function_version='2')
+                            function_version='2', revision_id='rev-1')
                     else:
                         with self.assertRaises(WaiterError):
                             LambdaResource._update_lambda(params)
@@ -147,8 +147,8 @@ class TestLambdaUpdate(unittest.TestCase):
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
     def test_aliases_changed_during_waiting(self, _config):
-        on_old = {'test': {'FunctionVersion': '1'}}
-        on_new = {'test': {'FunctionVersion': '2'}}
+        on_old = {'test': {'FunctionVersion': '1', 'RevisionId': 'rev-1'}}
+        on_new = {'test': {'FunctionVersion': '2', 'RevisionId': 'rev-2'}}
         for state, before, after, expected in (
                 ('Inactive', on_new, on_old, 'error'),
                 ('Active', on_new, on_old, 'update_alias'),
@@ -176,6 +176,36 @@ class TestLambdaUpdate(unittest.TestCase):
                 for method in ('update_alias', 'create_alias'):
                     self.assertEqual(
                         getattr(conn, method).called, method == expected)
+                if expected == 'update_alias':
+                    conn.update_alias.assert_called_once_with(
+                        function_name='probe', alias_name='test',
+                        function_version='2',
+                        revision_id=after['test']['RevisionId'])
+
+    @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
+    def test_concurrent_alias_change_stops_update(self, _config):
+        conn, params = self._prepare_update()
+        params['meta']['alias'] = 'test'
+        conn.wait_for_published_version.return_value = 'Active'
+        conn.get_aliases.return_value = {
+            'test': {'FunctionVersion': '1', 'RevisionId': 'alias-revision'},
+            'old': {'FunctionVersion': '1', 'RevisionId': 'other-revision'},
+        }
+        conn.update_alias.side_effect = (
+            lambda **kw: LambdaConnection.update_alias(conn, **kw))
+        conn.client.update_alias.side_effect = ClientError(
+            {'Error': {'Code': 'PreconditionFailedException',
+                       'Message': 'Alias revision changed'}}, 'UpdateAlias')
+
+        with self.assertRaisesRegex(ClientError, 'PreconditionFailedException'):
+            LambdaResource._update_lambda(params)
+
+        conn.client.update_alias.assert_called_once_with(
+            FunctionName='probe', Name='test', FunctionVersion='2',
+            RevisionId='alias-revision')
+        conn.create_alias.assert_not_called()
+        conn.delete_alias.assert_not_called()
+        params['self'].update_lambda_triggers.assert_not_called()
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
     def test_missing_list_versions_permission_prevents_changes(self, _config):
@@ -247,7 +277,7 @@ class TestLambdaUpdate(unittest.TestCase):
                 conn.retrieve_vpc_config.return_value = (set(), set(), None)
                 conn.retrieve_ephemeral_storage.return_value = 512
                 conn.get_aliases.return_value = {
-                    'test': {'FunctionVersion': '1'}}
+                    'test': {'FunctionVersion': '1', 'RevisionId': 'rev-1'}}
                 conn.versions_list.return_value = [
                     {'Version': '1', 'CodeSha256': 'hash', 'MemorySize': 64}]
                 conn.publish_version.return_value = {'Version': '2'}
@@ -284,4 +314,5 @@ class TestLambdaUpdate(unittest.TestCase):
                     'publish_version', 'wait_for_published_version',
                     'update_alias'])
                 conn.update_alias.assert_called_once_with(
-                    function_name='probe', alias_name='test', function_version='2')
+                    function_name='probe', alias_name='test',
+                    function_version='2', revision_id='rev-1')

@@ -744,12 +744,13 @@ class LambdaConnection(object):
             CodeSha256=code_sha_256
         )
 
-    def update_alias(self, function_name, alias_name, function_version):
-        return self.client.update_alias(
-            FunctionName=function_name,
-            Name=alias_name,
-            FunctionVersion=function_version
-        )
+    def update_alias(self, function_name, alias_name, function_version,
+                     revision_id: Optional[str] = None):
+        params = dict(FunctionName=function_name, Name=alias_name,
+                      FunctionVersion=function_version)
+        if revision_id is not None:
+            params['RevisionId'] = revision_id
+        return self.client.update_alias(**params)
 
     def create_layer(self, layer_name, s3_bucket, s3_key, runtimes,
                      description=None, architectures=None,

@@ -616,10 +616,10 @@ class LambdaResource(BaseResource):
                 name=name, version=updated_version,
             )
 
-        # Read after the waiting, the aliases could have changed meanwhile
+        # Aliases can change while the version is pending.
         existing_aliases = self.lambda_conn.get_aliases(function_name=name)
-        alias_version = existing_aliases.get(
-            alias_name, {}).get('FunctionVersion')
+        current_alias = existing_aliases.get(alias_name, {})
+        alias_version = current_alias.get('FunctionVersion')
         if state == 'Inactive':
             if alias_version != updated_version:
                 raise ResourceProcessingError(
@@ -642,10 +642,12 @@ class LambdaResource(BaseResource):
                 _LOG.info(f'Alias {alias_name} of lambda {name} already '
                           f'points to version {updated_version}')
             elif alias_name in aliases:
+                # Let AWS reject the write if the alias changed since the read.
                 self.lambda_conn.update_alias(
                     function_name=name,
                     alias_name=alias_name,
-                    function_version=updated_version)
+                    function_version=updated_version,
+                    revision_id=current_alias['RevisionId'])
                 _LOG.info(
                     f'Alias {alias_name} has been updated for lambda {name}')
             else:
