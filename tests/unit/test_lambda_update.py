@@ -1,14 +1,14 @@
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from botocore.exceptions import WaiterError
-from botocore.session import get_session
-from botocore.waiter import Waiter
+import boto3
+from botocore.exceptions import ClientError, WaiterError
 
 from syndicate.core.build.meta_processor import S3_PATH_NAME
 from syndicate.core.resources.lambda_resource import (
     LambdaResource, _matching_published_version)
 from syndicate.connection.lambda_connection import LambdaConnection
+from syndicate.exceptions import ResourceProcessingError
 
 
 class TestLambdaUpdate(unittest.TestCase):
@@ -59,43 +59,52 @@ class TestLambdaUpdate(unittest.TestCase):
                 else:
                     conn.publish_version.assert_not_called()
                 if alias:
-                    conn.get_waiter.assert_called_with(
-                        'published_version_active')
-                    conn.get_waiter.return_value.wait.assert_called_with(
-                        FunctionName='probe', Qualifier=expected)
+                    conn.wait_for_published_version.assert_called_once_with(
+                        name='probe', version=expected
+                    )
                     conn.create_alias.assert_called_once_with(
                         function_name='probe', name=alias, version=expected)
                 else:
-                    conn.get_waiter.assert_called_once_with(
-                        'function_updated_v2')
+                    conn.wait_for_published_version.assert_not_called()
                     conn.create_alias.assert_not_called()
+
+    def _use_real_version_waiter(self, conn, *states):
+        """Runs the real waiter against a stubbed AWS API call"""
+        conn.client = boto3.client(
+            'lambda',
+            region_name='eu-west-1',
+            aws_access_key_id='test',
+            aws_secret_access_key='test',
+        )
+        poll = MagicMock(side_effect=[{'State': state} for state in states])
+        conn.client.get_function_configuration = poll
+        conn.wait_for_published_version.side_effect = (
+            lambda **kw: LambdaConnection.wait_for_published_version(conn, **kw)
+        )
+        sleep = patch('botocore.waiter.time.sleep')
+        sleep.start()
+        self.addCleanup(sleep.stop)
+        return poll
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
     def test_alias_waits_for_active_version(self, _config):
-        model = get_session().get_waiter_model('lambda')
-        config = model.get_waiter('PublishedVersionActive')
-        config.delay = 0
-        config.max_attempts = 2
         for reuse in (False, True):
-            for state in ('Active', 'Failed', 'Pending'):
-                with self.subTest(reuse=reuse, final_state=state):
+            for states in (
+                    ('Pending', 'Active'), ('Pending', 'Failed'),
+                    ('Pending',) * 312
+            ):
+                with self.subTest(reuse=reuse, final_state=states[-1]):
                     conn, params = self._prepare_update()
                     params['meta']['alias'] = 'test'
-                    conn.get_aliases.return_value = {'test': '1'}
-                    version = {'Version': '2', 'CodeSha256': 'hash',
-                               'State': 'Pending'}
+                    conn.get_aliases.return_value = {
+                        'test': {'FunctionVersion': '1'}
+                    }
+                    version = {'Version': '2', 'CodeSha256': 'hash'}
                     conn.versions_list.return_value = [version] if reuse else []
                     conn.publish_version.return_value = version
-                    poll = conn.client.get_function_configuration
-                    poll.side_effect = [{'State': 'Pending'}, {'State': state}]
-                    waiters = {
-                        'function_updated_v2': MagicMock(),
-                        'published_version_active': Waiter(
-                            'PublishedVersionActive', config, poll)
-                    }
-                    conn.get_waiter.side_effect = waiters.__getitem__
+                    poll = self._use_real_version_waiter(conn, *states)
 
-                    if state == 'Active':
+                    if states[-1] == 'Active':
                         LambdaResource._update_lambda(params)
                         conn.update_alias.assert_called_once_with(
                             function_name='probe', alias_name='test',
@@ -107,8 +116,49 @@ class TestLambdaUpdate(unittest.TestCase):
                         conn.create_alias.assert_not_called()
                         conn.delete_alias.assert_not_called()
                     self.assertEqual(poll.call_args_list, [
-                        call(FunctionName='probe', Qualifier='2')] * 2)
+                        call(FunctionName='probe', Qualifier='2')] * len(states))
                     self.assertEqual(conn.publish_version.called, not reuse)
+
+    @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
+    def test_inactive_version_is_not_polled(self, _config):
+        for aliases, allowed in (
+                ({'test': {'FunctionVersion': '2'}}, True),
+                ({'test': {'FunctionVersion': '1'}}, False),
+                ({}, False)):
+            for states in (('Inactive',), ('Pending', 'Inactive')):
+                with self.subTest(aliases=aliases, states=states):
+                    conn, params = self._prepare_update()
+                    params['meta']['alias'] = 'test'
+                    conn.get_aliases.return_value = aliases
+                    conn.versions_list.return_value = [
+                        {'Version': '2', 'CodeSha256': 'hash'}]
+                    poll = self._use_real_version_waiter(conn, *states)
+
+                    if allowed:
+                        LambdaResource._update_lambda(params)
+                        conn.update_alias.assert_called_once_with(
+                            function_name='probe', alias_name='test',
+                            function_version='2')
+                    else:
+                        with self.assertRaisesRegex(
+                                ResourceProcessingError, "Invoke 'probe:2'"):
+                            LambdaResource._update_lambda(params)
+                        conn.update_alias.assert_not_called()
+                        conn.create_alias.assert_not_called()
+                        conn.delete_alias.assert_not_called()
+                    self.assertEqual(poll.call_count, len(states))
+
+    @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
+    def test_missing_list_versions_permission_prevents_changes(self, _config):
+        conn, params = self._prepare_update()
+        conn.versions_list.side_effect = ClientError(
+            {'Error': {'Code': 'AccessDeniedException', 'Message': 'denied'}},
+            'ListVersionsByFunction')
+        with self.assertRaises(ClientError):
+            LambdaResource._update_lambda(params)
+        conn.update_code_source.assert_not_called()
+        conn.update_lambda_configuration.assert_not_called()
+        conn.publish_version.assert_not_called()
 
     def test_compare_only_the_latest_numbered_version(self):
         current = dict(Version='$LATEST', CodeSha256='same', MemorySize=512,
@@ -197,10 +247,11 @@ class TestLambdaUpdate(unittest.TestCase):
                 operations = [item[0] for item in conn.mock_calls if item[0] in {
                     'update_code_source', 'get_waiter().wait',
                     'client.update_function_configuration', 'publish_version',
-                    'update_alias'}]
+                    'wait_for_published_version', 'update_alias'}]
                 self.assertEqual(operations, [
                     'update_code_source', 'get_waiter().wait',
                     'client.update_function_configuration', 'get_waiter().wait',
-                    'publish_version', 'get_waiter().wait', 'update_alias'])
+                    'publish_version', 'wait_for_published_version',
+                    'update_alias'])
                 conn.update_alias.assert_called_once_with(
                     function_name='probe', alias_name='test', function_version='2')

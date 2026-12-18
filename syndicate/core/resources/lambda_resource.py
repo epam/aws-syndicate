@@ -22,7 +22,7 @@ from typing import Optional, Dict
 from botocore.exceptions import ClientError
 
 from syndicate.exceptions import ArtifactError, ResourceNotFoundError, \
-    ParameterError, InvalidValueError
+    ParameterError, InvalidValueError, ResourceProcessingError
 from syndicate.commons.log_helper import get_logger, get_user_logger
 from syndicate.connection.helper import retry
 from syndicate.core.build.bundle_processor import load_latest_deploy_output
@@ -504,6 +504,9 @@ class LambdaResource(BaseResource):
         if not response:
             raise ResourceNotFoundError(f"'{name}' lambda does not exist.")
         old_conf = response['Configuration']
+        # Read before any change, so that a missing permission does not leave
+        # the function partially updated
+        versions = self.lambda_conn.versions_list(name)
 
         self.lambda_conn.update_code_source(
             lambda_name=name,
@@ -592,7 +595,7 @@ class LambdaResource(BaseResource):
         # An update publishes a version regardless of 'publish_version'
         updated_version = _matching_published_version(
             current=response['Configuration'],
-            versions=self.lambda_conn.versions_list(name),
+            versions=versions,
         )
         if updated_version is None:
             published = self.lambda_conn.publish_version(
@@ -604,17 +607,32 @@ class LambdaResource(BaseResource):
         else:
             _LOG.info(f'Reusing version {updated_version} for lambda {name}')
 
+        existing_aliases = self.lambda_conn.get_aliases(function_name=name)
         if alias_name:
             # A published version can still be pending after $LATEST is ready.
             _LOG.info(f'Waiting for version {updated_version} of {name} '
                       f'to become active before setting alias {alias_name}')
-            version_waiter = self.lambda_conn.get_waiter(
-                'published_version_active')
-            version_waiter.wait(FunctionName=name, Qualifier=updated_version)
+            state = self.lambda_conn.wait_for_published_version(
+                name=name, version=updated_version,
+            )
+            if state == 'Inactive':
+                alias = existing_aliases.get(alias_name, {})
+                if alias.get('FunctionVersion') != updated_version:
+                    raise ResourceProcessingError(
+                        f"Version {updated_version} of lambda '{name}' is "
+                        f"inactive, so alias '{alias_name}' was not changed. "
+                        f"Invoke '{name}:{updated_version}' to restore the "
+                        f"version, wait until it is active and run the update "
+                        f"again."
+                    )
+                USER_LOG.warning(
+                    f"Version {updated_version} of lambda '{name}' is "
+                    f"inactive. Alias '{alias_name}' already points to it. "
+                    f"The first invocation will fail while AWS restores the "
+                    f"version."
+                )
 
-        aliases = list(
-            self.lambda_conn.get_aliases(function_name=name).keys()
-        )
+        aliases = list(existing_aliases.keys())
         if alias_name:
             if alias_name in aliases:
                 self.lambda_conn.update_alias(
