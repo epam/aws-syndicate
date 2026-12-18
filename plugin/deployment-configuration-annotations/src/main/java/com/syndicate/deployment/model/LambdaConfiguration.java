@@ -70,6 +70,9 @@ public class LambdaConfiguration {
     @JsonProperty("memory")
     private long memory;
 
+    @JsonProperty("ephemeral_storage")
+    private long ephemeralStorage;
+
     @JsonProperty("timeout")
     private long timeout;
 
@@ -366,6 +369,14 @@ public class LambdaConfiguration {
                 throw new InvalidParameterException("Memory cannot be negative or 0");
             }
             configuration.memory = memory;
+            return this;
+        }
+
+        public Builder withEphemeralStorage(long ephemeralStorage) {
+            if (ephemeralStorage < 512 || ephemeralStorage > 10240) {
+                throw new InvalidParameterException("Ephemeral storage must be between 512 MB and 10240 MB");
+            }
+            configuration.ephemeralStorage = ephemeralStorage;
             return this;
         }
 
