@@ -183,29 +183,37 @@ class TestLambdaUpdate(unittest.TestCase):
                         revision_id=after['test']['RevisionId'])
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
-    def test_concurrent_alias_change_stops_update(self, _config):
-        conn, params = self._prepare_update()
-        params['meta']['alias'] = 'test'
-        conn.wait_for_published_version.return_value = 'Active'
-        conn.get_aliases.return_value = {
-            'test': {'FunctionVersion': '1', 'RevisionId': 'alias-revision'},
-            'old': {'FunctionVersion': '1', 'RevisionId': 'other-revision'},
-        }
-        conn.update_alias.side_effect = (
-            lambda **kw: LambdaConnection.update_alias(conn, **kw))
-        conn.client.update_alias.side_effect = ClientError(
-            {'Error': {'Code': 'PreconditionFailedException',
-                       'Message': 'Alias revision changed'}}, 'UpdateAlias')
+    def test_failed_alias_update_stops_update(self, _config):
+        for code, error, message in (
+                ('PreconditionFailedException', ResourceProcessingError,
+                 "Alias 'test' of lambda 'probe' was changed"),
+                ('AccessDeniedException', ClientError,
+                 'AccessDeniedException')):
+            with self.subTest(code=code):
+                conn, params = self._prepare_update()
+                params['meta']['alias'] = 'test'
+                conn.wait_for_published_version.return_value = 'Active'
+                conn.get_aliases.return_value = {
+                    'test': {'FunctionVersion': '1',
+                             'RevisionId': 'alias-revision'},
+                    'old': {'FunctionVersion': '1',
+                            'RevisionId': 'other-revision'},
+                }
+                conn.update_alias.side_effect = (
+                    lambda **kw: LambdaConnection.update_alias(conn, **kw))
+                conn.client.update_alias.side_effect = ClientError(
+                    {'Error': {'Code': code, 'Message': 'test'}},
+                    'UpdateAlias')
 
-        with self.assertRaisesRegex(ClientError, 'PreconditionFailedException'):
-            LambdaResource._update_lambda(params)
+                with self.assertRaisesRegex(error, message):
+                    LambdaResource._update_lambda(params)
 
-        conn.client.update_alias.assert_called_once_with(
-            FunctionName='probe', Name='test', FunctionVersion='2',
-            RevisionId='alias-revision')
-        conn.create_alias.assert_not_called()
-        conn.delete_alias.assert_not_called()
-        params['self'].update_lambda_triggers.assert_not_called()
+                conn.client.update_alias.assert_called_once_with(
+                    FunctionName='probe', Name='test', FunctionVersion='2',
+                    RevisionId='alias-revision')
+                conn.create_alias.assert_not_called()
+                conn.delete_alias.assert_not_called()
+                params['self'].update_lambda_triggers.assert_not_called()
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
     def test_missing_list_versions_permission_prevents_changes(self, _config):

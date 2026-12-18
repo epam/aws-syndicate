@@ -643,11 +643,24 @@ class LambdaResource(BaseResource):
                           f'points to version {updated_version}')
             elif alias_name in aliases:
                 # Let AWS reject the write if the alias changed since the read.
-                self.lambda_conn.update_alias(
-                    function_name=name,
-                    alias_name=alias_name,
-                    function_version=updated_version,
-                    revision_id=current_alias['RevisionId'])
+                try:
+                    self.lambda_conn.update_alias(
+                        function_name=name,
+                        alias_name=alias_name,
+                        function_version=updated_version,
+                        revision_id=current_alias['RevisionId'])
+                except ClientError as e:
+                    if e.response['Error']['Code'] != \
+                            'PreconditionFailedException':
+                        raise
+                    raise ResourceProcessingError(
+                        f"Alias '{alias_name}' of lambda '{name}' was changed "
+                        f"by someone else during the update, so it was not "
+                        f"moved to version {updated_version}. The code and "
+                        f"configuration of $LATEST are already updated. Check "
+                        f"the alias before running the update again, because "
+                        f"the next update will move it to the latest version."
+                    ) from e
                 _LOG.info(
                     f'Alias {alias_name} has been updated for lambda {name}')
             else:

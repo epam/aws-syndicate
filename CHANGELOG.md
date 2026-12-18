@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reuse the latest published Lambda version when the code and configuration are unchanged. The `update` command now requires the `lambda:ListVersionsByFunction` permission
 - Lambda updates now wait for the selected version to become active before creating or moving an alias. This requires `lambda:GetFunctionConfiguration` on the numbered version
 - Lambda updates no longer wait for an inactive version, because only an invocation can restore it. If the alias points to another version or does not exist, the update fails with instructions
-- Lambda updates stop if another deployment changes the alias between reading it and moving it to a different version
+- Lambda updates stop if another deployment changes the alias between reading it and moving it to a different version, and explain what to check before the next update
 
 # [1.22.1] - 2026-12-11
 - Removed an unnecessary Maven dependencies from the Java plugin and bumped its version to 1.17.2.
