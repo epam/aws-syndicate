@@ -607,7 +607,7 @@ class LambdaResource(BaseResource):
         else:
             _LOG.info(f'Reusing version {updated_version} for lambda {name}')
 
-        existing_aliases = self.lambda_conn.get_aliases(function_name=name)
+        state = None
         if alias_name:
             # A published version can still be pending after $LATEST is ready.
             _LOG.info(f'Waiting for version {updated_version} of {name} '
@@ -615,26 +615,33 @@ class LambdaResource(BaseResource):
             state = self.lambda_conn.wait_for_published_version(
                 name=name, version=updated_version,
             )
-            if state == 'Inactive':
-                alias = existing_aliases.get(alias_name, {})
-                if alias.get('FunctionVersion') != updated_version:
-                    raise ResourceProcessingError(
-                        f"Version {updated_version} of lambda '{name}' is "
-                        f"inactive, so alias '{alias_name}' was not changed. "
-                        f"Invoke '{name}:{updated_version}' to restore the "
-                        f"version, wait until it is active and run the update "
-                        f"again."
-                    )
-                USER_LOG.warning(
+
+        # Read after the waiting, the aliases could have changed meanwhile
+        existing_aliases = self.lambda_conn.get_aliases(function_name=name)
+        alias_version = existing_aliases.get(
+            alias_name, {}).get('FunctionVersion')
+        if state == 'Inactive':
+            if alias_version != updated_version:
+                raise ResourceProcessingError(
                     f"Version {updated_version} of lambda '{name}' is "
-                    f"inactive. Alias '{alias_name}' already points to it. "
-                    f"The first invocation will fail while AWS restores the "
-                    f"version."
+                    f"inactive, so alias '{alias_name}' was not changed. "
+                    f"Invoke '{name}:{updated_version}' to restore the "
+                    f"version, wait until it is active and run the update "
+                    f"again."
                 )
+            USER_LOG.warning(
+                f"Version {updated_version} of lambda '{name}' is "
+                f"inactive. Alias '{alias_name}' already points to it. "
+                f"The first invocation will fail while AWS restores the "
+                f"version."
+            )
 
         aliases = list(existing_aliases.keys())
         if alias_name:
-            if alias_name in aliases:
+            if alias_version == updated_version:
+                _LOG.info(f'Alias {alias_name} of lambda {name} already '
+                          f'points to version {updated_version}')
+            elif alias_name in aliases:
                 self.lambda_conn.update_alias(
                     function_name=name,
                     alias_name=alias_name,

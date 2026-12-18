@@ -136,17 +136,46 @@ class TestLambdaUpdate(unittest.TestCase):
 
                     if allowed:
                         LambdaResource._update_lambda(params)
-                        conn.update_alias.assert_called_once_with(
-                            function_name='probe', alias_name='test',
-                            function_version='2')
                     else:
                         with self.assertRaisesRegex(
                                 ResourceProcessingError, "Invoke 'probe:2'"):
                             LambdaResource._update_lambda(params)
-                        conn.update_alias.assert_not_called()
-                        conn.create_alias.assert_not_called()
-                        conn.delete_alias.assert_not_called()
+                    conn.update_alias.assert_not_called()
+                    conn.create_alias.assert_not_called()
+                    conn.delete_alias.assert_not_called()
                     self.assertEqual(poll.call_count, len(states))
+
+    @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
+    def test_aliases_changed_during_waiting(self, _config):
+        on_old = {'test': {'FunctionVersion': '1'}}
+        on_new = {'test': {'FunctionVersion': '2'}}
+        for state, before, after, expected in (
+                ('Inactive', on_new, on_old, 'error'),
+                ('Active', on_new, on_old, 'update_alias'),
+                ('Active', {}, on_old, 'update_alias'),
+                ('Active', on_old, {}, 'create_alias'),
+                ('Active', on_old, on_new, None)):
+            with self.subTest(state=state, before=before, after=after):
+                conn, params = self._prepare_update()
+                params['meta']['alias'] = 'test'
+                conn.versions_list.return_value = [
+                    {'Version': '2', 'CodeSha256': 'hash'}]
+                conn.get_aliases.return_value = before
+
+                def wait(**_):
+                    conn.get_aliases.return_value = after
+                    return state
+
+                conn.wait_for_published_version.side_effect = wait
+
+                if expected == 'error':
+                    with self.assertRaises(ResourceProcessingError):
+                        LambdaResource._update_lambda(params)
+                else:
+                    LambdaResource._update_lambda(params)
+                for method in ('update_alias', 'create_alias'):
+                    self.assertEqual(
+                        getattr(conn, method).called, method == expected)
 
     @patch('syndicate.core.CONFIG', deploy_target_bucket_key_compound='test')
     def test_missing_list_versions_permission_prevents_changes(self, _config):
@@ -217,7 +246,8 @@ class TestLambdaUpdate(unittest.TestCase):
                 }}
                 conn.retrieve_vpc_config.return_value = (set(), set(), None)
                 conn.retrieve_ephemeral_storage.return_value = 512
-                conn.get_aliases.return_value = {'test': '1'}
+                conn.get_aliases.return_value = {
+                    'test': {'FunctionVersion': '1'}}
                 conn.versions_list.return_value = [
                     {'Version': '1', 'CodeSha256': 'hash', 'MemorySize': 64}]
                 conn.publish_version.return_value = {'Version': '2'}
