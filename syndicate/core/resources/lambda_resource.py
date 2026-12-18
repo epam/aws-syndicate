@@ -22,7 +22,7 @@ from typing import Optional, Dict
 from botocore.exceptions import ClientError
 
 from syndicate.exceptions import ArtifactError, ResourceNotFoundError, \
-    ParameterError, InvalidValueError
+    ParameterError, InvalidValueError, ResourceProcessingError
 from syndicate.commons.log_helper import get_logger, get_user_logger
 from syndicate.connection.helper import retry
 from syndicate.core.build.bundle_processor import load_latest_deploy_output
@@ -70,6 +70,35 @@ NOT_AVAILABLE = 'N/A'
 _DOTNET_LAMBDA_SHARED_STORE_ENV = {
     'DOTNET_SHARED_STORE': '/opt/dotnetcore/store/'
 }
+
+
+# Can differ between $LATEST and a published version without a real change
+_VOLATILE_CONFIGURATION_FIELDS = {
+    'FunctionArn', 'Version', 'MasterArn', 'RevisionId', 'LastModified',
+    'State', 'StateReason', 'StateReasonCode', 'LastUpdateStatus',
+    'LastUpdateStatusReason', 'LastUpdateStatusReasonCode',
+    'RuntimeVersionConfig'
+}
+
+
+def _comparable_configuration(configuration: dict) -> dict:
+    result = {k: v for k, v in configuration.items()
+              if k not in _VOLATILE_CONFIGURATION_FIELDS}
+    # SnapStart optimization status differs, only the setting itself matters
+    result['SnapStart'] = configuration.get('SnapStart', {}).get('ApplyOn')
+    return result
+
+
+def _matching_published_version(current: dict,
+                                versions: list[dict]) -> Optional[str]:
+    published = [v for v in versions if v['Version'].isdigit()]
+    if not published:
+        return None
+    # Only reuse the newest version. A rollback should publish a new version.
+    last = max(published, key=lambda v: int(v['Version']))
+    if _comparable_configuration(current) == _comparable_configuration(last):
+        return last['Version']
+    return None
 
 
 class LambdaResource(BaseResource):
@@ -475,14 +504,19 @@ class LambdaResource(BaseResource):
         if not response:
             raise ResourceNotFoundError(f"'{name}' lambda does not exist.")
         old_conf = response['Configuration']
-
-        publish_version = meta.get('publish_version', False)
+        # Read before any change, so that a missing permission does not leave
+        # the function partially updated
+        versions = self.lambda_conn.versions_list(name)
 
         self.lambda_conn.update_code_source(
             lambda_name=name,
             s3_bucket=self.deploy_target_bucket,
             s3_key=key_compound,
-            publish_version=publish_version)
+            publish_version=False)
+
+        # AWS rejects a configuration update while the code update is in progress
+        waiter = self.lambda_conn.get_waiter('function_updated_v2')
+        waiter.wait(FunctionName=name)
 
         role_name = meta['iam_role_name']
         role_arn = self.iam_conn.check_if_role_exists(role_name)
@@ -492,8 +526,7 @@ class LambdaResource(BaseResource):
         handler = if_updated(meta.get('func_name'), old_conf.get('Handler'))
         env_vars = meta.get('env_variables', {})
         timeout = if_updated(meta.get('timeout'), old_conf.get('Timeout'))
-        memory_size = if_updated(meta.get('memory_size'),
-                                 old_conf.get('MemorySize'))
+        memory_size = if_updated(meta['memory'], old_conf.get('MemorySize'))
 
         old_subnets, old_security_groups, _ = self.lambda_conn.retrieve_vpc_config(
             old_conf)
@@ -550,11 +583,7 @@ class LambdaResource(BaseResource):
         )
         _LOG.info(f'Lambda configuration has been updated')
 
-        # It seems to me that the waiter is not necessary here, the method
-        # lambda_conn.update_lambda_configuration is the one that actually
-        # waits. But still it does not make it worse :)
-        _LOG.info(f'Initializing function updated waiter for {name}')
-        waiter = self.lambda_conn.get_waiter('function_updated_v2')
+        _LOG.info(f'Waiting for configuration update for {name}')
         waiter.wait(FunctionName=name)
         _LOG.info(f'Waiting has finished')
 
@@ -562,24 +591,76 @@ class LambdaResource(BaseResource):
 
         response = self.lambda_conn.get_function(name)
         _LOG.info(f'Lambda describe result: {response}')
-        code_sha_256 = response['Configuration']['CodeSha256']
-        publish_ver_response = self.lambda_conn.publish_version(
-            function_name=name,
-            code_sha_256=code_sha_256)
-        updated_version = publish_ver_response['Version']
-        _LOG.info(
-            f'Version {updated_version} for lambda {name} published')
-
         alias_name = meta.get('alias')
-        aliases = list(
-            self.lambda_conn.get_aliases(function_name=name).keys()
+        # An update publishes a version regardless of 'publish_version'
+        updated_version = _matching_published_version(
+            current=response['Configuration'],
+            versions=versions,
         )
+        if updated_version is None:
+            published = self.lambda_conn.publish_version(
+                function_name=name,
+                code_sha_256=response['Configuration']['CodeSha256'],
+            )
+            updated_version = published['Version']
+            _LOG.info(f'Version {updated_version} for lambda {name} published')
+        else:
+            _LOG.info(f'Reusing version {updated_version} for lambda {name}')
+
+        state = None
         if alias_name:
-            if alias_name in aliases:
-                self.lambda_conn.update_alias(
-                    function_name=name,
-                    alias_name=alias_name,
-                    function_version=updated_version)
+            # A published version can still be pending after $LATEST is ready.
+            _LOG.info(f'Waiting for version {updated_version} of {name} '
+                      f'to become active before setting alias {alias_name}')
+            state = self.lambda_conn.wait_for_published_version(
+                name=name, version=updated_version,
+            )
+
+        # Aliases can change while the version is pending.
+        existing_aliases = self.lambda_conn.get_aliases(function_name=name)
+        current_alias = existing_aliases.get(alias_name, {})
+        alias_version = current_alias.get('FunctionVersion')
+        if state == 'Inactive':
+            if alias_version != updated_version:
+                raise ResourceProcessingError(
+                    f"Version {updated_version} of lambda '{name}' is "
+                    f"inactive, so alias '{alias_name}' was not changed. "
+                    f"Invoke '{name}:{updated_version}' to restore the "
+                    f"version, wait until it is active and run the update "
+                    f"again."
+                )
+            USER_LOG.warning(
+                f"Version {updated_version} of lambda '{name}' is "
+                f"inactive. Alias '{alias_name}' already points to it. "
+                f"The first invocation will fail while AWS restores the "
+                f"version."
+            )
+
+        aliases = list(existing_aliases.keys())
+        if alias_name:
+            if alias_version == updated_version:
+                _LOG.info(f'Alias {alias_name} of lambda {name} already '
+                          f'points to version {updated_version}')
+            elif alias_name in aliases:
+                # Let AWS reject the write if the alias changed since the read.
+                try:
+                    self.lambda_conn.update_alias(
+                        function_name=name,
+                        alias_name=alias_name,
+                        function_version=updated_version,
+                        revision_id=current_alias['RevisionId'])
+                except ClientError as e:
+                    if e.response['Error']['Code'] != \
+                            'PreconditionFailedException':
+                        raise
+                    raise ResourceProcessingError(
+                        f"Alias '{alias_name}' of lambda '{name}' was changed "
+                        f"by someone else during the update, so it was not "
+                        f"moved to version {updated_version}. The code and "
+                        f"configuration of $LATEST are already updated. Check "
+                        f"the alias before running the update again, because "
+                        f"the next update will move it to the latest version."
+                    ) from e
                 _LOG.info(
                     f'Alias {alias_name} has been updated for lambda {name}')
             else:
@@ -616,6 +697,7 @@ class LambdaResource(BaseResource):
                 self.lambda_conn.delete_url_config(
                     function_name=name, qualifier=alias_name)
 
+        publish_version = meta.get('publish_version', False)
         arn = self.build_lambda_arn_with_alias(response, alias_name) \
             if publish_version or alias_name else \
             response['Configuration']['FunctionArn']

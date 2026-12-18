@@ -33,7 +33,8 @@ class TestCollectDeployedResources(unittest.TestCase):
 
     @patch('syndicate.core.project_state.status_processor'
            '.load_latest_deploy_output')
-    def test_extracts_names_from_output(self, mock_load):
+    @patch('syndicate.core.CONFIG', resources_prefix='', resources_suffix='')
+    def test_extracts_names_from_output(self, _config, mock_load):
         mock_load.return_value = (True, {
             'arn:aws:lambda:us-east-1:123:function:func1': {
                 'resource_name': 'func1',

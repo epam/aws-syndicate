@@ -226,6 +226,26 @@ def lambda_trigger_handler(triggers: dict, **kwargs) -> bool | dict:
     return invalid_lambdas if invalid_lambdas else True
 
 
+def lambda_configuration_handler(functions: dict, **kwargs) -> bool | dict:
+    mismatches = {}
+    alias = (read_syndicate_aliases() or {}).get('lambdas_alias_name')
+    for name, expected in functions.items():
+        full_name = populate_prefix_suffix(name, CONFIG.resources_prefix,
+                                           CONFIG.resources_suffix)
+        targets = [full_name]
+        if alias:
+            targets.append(f'{full_name}:{alias}')
+        for target in targets:
+            actual = connections.get_function_configuration(target) or {}
+            differences = {
+                key: {'expected': value, 'actual': actual.get(key)}
+                for key, value in expected.items() if actual.get(key) != value
+            }
+            if differences:
+                mismatches[target] = differences
+    return mismatches or True
+
+
 def lambda_env_handler(env_variables: dict,
                        alias: Optional[str] = None, **kwargs) -> bool | dict:
     invalid_envs = {}
@@ -309,6 +329,7 @@ def trusted_relationships_content_handler(resources: dict,
 
 
 HANDLERS_MAPPING = {
+    'lambda_configuration': lambda_configuration_handler,
     'exit_code': exit_code_handler,
     'artifacts_existence': artifacts_existence_handler,
     'build_meta': build_meta_handler,

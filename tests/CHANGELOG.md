@@ -1,3 +1,14 @@
+## 2026-12-15
+### Added
+- Added a unit test to verify that Lambda configuration updates complete before version publication
+- Added unit tests for Lambda version publication on update with and without an alias, for every `publish_version` value
+- Added regression tests for repeated Lambda updates, configuration-only changes and paginated version lists
+- Added tests for alias updates when a new or reused Lambda version becomes active, fails or stays pending until timeout
+- Added tests for updates with an inactive Lambda version and without the `lambda:ListVersionsByFunction` permission
+- Added a test for aliases changed while an update waits for a Lambda version
+- Added a regression test for a concurrent alias change between listing and updating Lambda aliases
+- Added a `lambda_configuration` smoke check to verify memory and timeout on `$LATEST` and the configured Lambda alias
+
 ## 2026-07-31
 ### Added
 - Added `api_gw_binary_media_types` smoke check to verify API Gateway `binary_media_types` on deploy and update

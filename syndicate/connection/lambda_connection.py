@@ -18,7 +18,8 @@ import uuid
 from typing import Optional, List, Tuple, Iterable
 
 from boto3 import client
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, WaiterError
+from botocore.waiter import WaiterModel, create_waiter_with_client
 
 from syndicate.exceptions import InvalidValueError
 from syndicate.commons.log_helper import get_logger
@@ -37,6 +38,34 @@ INVOKE_FUNCTION_STATEMENT_ID = 'InvokeFunction-Syndicate'
 
 INVOKE_FUNCTION_ACTION = 'lambda:InvokeFunction'
 INVOKE_FUNCTION_URL_ACTION = 'lambda:InvokeFunctionUrl'
+
+# The built-in 'published_version_active' waiter keeps polling an Inactive
+# version until it times out, although only an invocation can restore it
+_VERSION_READY_WAITER = 'PublishedVersionReady'
+_VERSION_READY_WAITER_CONFIG = {
+    'version': 2,
+    'waiters': {
+        _VERSION_READY_WAITER: {
+            'operation': 'GetFunctionConfiguration',
+            'delay': 5,
+            'maxAttempts': 312,
+            'acceptors': [
+                {
+                    'matcher': 'path',
+                    'argument': 'State',
+                    'expected': expected,
+                    'state': state,
+                }
+                for expected, state in (
+                    ('Active', 'success'),
+                    ('Pending', 'retry'),
+                    ('Inactive', 'failure'),
+                    ('Failed', 'failure'),
+                )
+            ]
+        }
+    }
+}
 
 
 def _str_list_to_list(param, param_name):
@@ -408,7 +437,10 @@ class LambdaConnection(object):
             versions.extend(response['Versions'])
         marker = response.get('NextMarker')
         while marker:
-            response = self.client.list_versions_by_function(Marker=marker)
+            response = self.client.list_versions_by_function(
+                FunctionName=function_name,
+                Marker=marker,
+            )
             if 'Versions' in response:
                 versions.extend(response['Versions'])
             marker = response.get('NextMarker')
@@ -712,12 +744,13 @@ class LambdaConnection(object):
             CodeSha256=code_sha_256
         )
 
-    def update_alias(self, function_name, alias_name, function_version):
-        return self.client.update_alias(
-            FunctionName=function_name,
-            Name=alias_name,
-            FunctionVersion=function_version
-        )
+    def update_alias(self, function_name, alias_name, function_version,
+                     revision_id: Optional[str] = None):
+        params = dict(FunctionName=function_name, Name=alias_name,
+                      FunctionVersion=function_version)
+        if revision_id is not None:
+            params['RevisionId'] = revision_id
+        return self.client.update_alias(**params)
 
     def create_layer(self, layer_name, s3_bucket, s3_key, runtimes,
                      description=None, architectures=None,
@@ -850,6 +883,30 @@ class LambdaConnection(object):
 
     def get_waiter(self, waiter_name):
         return self.client.get_waiter(waiter_name)
+
+    def wait_for_published_version(
+            self,
+            name: str,
+            version: str,
+    ) -> str:
+        """
+        Waits until a published version leaves the Pending state.
+
+        :return: 'Active' or 'Inactive'
+        :raises WaiterError: if the version failed or the waiting timed out
+        """
+        waiter = create_waiter_with_client(
+            waiter_name=_VERSION_READY_WAITER,
+            waiter_model=WaiterModel(_VERSION_READY_WAITER_CONFIG),
+            client=self.client,
+        )
+        try:
+            waiter.wait(FunctionName=name, Qualifier=version)
+        except WaiterError as e:
+            if e.last_response.get('State') == 'Inactive':
+                return 'Inactive'
+            raise
+        return 'Active'
 
     def retrieve_vpc_config(self, response: dict) -> Tuple[set, set, Optional[str]]:
         """

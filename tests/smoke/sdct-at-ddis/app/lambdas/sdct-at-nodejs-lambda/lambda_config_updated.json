@@ -5,7 +5,7 @@
   "resource_type": "lambda",
   "iam_role_name": "sdct-at-nodejs-lambda-role",
   "runtime": "nodejs24.x",
-  "memory": 128,
+  "memory": 512,
   "timeout": 200,
   "lambda_path": "lambdas\\sdct-at-nodejs-lambda",
   "dependencies": [
