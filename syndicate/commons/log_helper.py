@@ -13,14 +13,15 @@
     See the License for the specific language governing permissions and
     limitations under the License.
 """
+import getpass
 import logging
 import logging.config
-import getpass
 import os
 import sys
-from pathlib import Path
-from logging import DEBUG, INFO, WARNING, ERROR, CRITICAL
+from copy import copy
 from datetime import date
+from logging import CRITICAL, DEBUG, ERROR, INFO, WARNING
+from pathlib import Path
 
 from syndicate.commons.secret_masker import mask_secrets
 
@@ -46,10 +47,16 @@ class SecretMaskingFormatter(logging.Formatter):
     including exception tracebacks"""
 
     def format(self, record: logging.LogRecord) -> str:
+        # A log prefix would hide the start of the first environment line.
+        # Other handlers still need the original message and arguments.
+        record = copy(record)
+        record.msg = mask_secrets(record.getMessage())
+        record.args = ()
+        # Exceptions and stack traces are appended during formatting.
         return mask_secrets(super().format(record))
 
 
-class ConsoleLogFormatter(logging.Formatter):
+class ConsoleLogFormatter(SecretMaskingFormatter):
     """Logging Formatter to add colors to console logs"""
 
     grey = '\x1b[0;37m'
@@ -71,7 +78,7 @@ class ConsoleLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         # mask before coloring, so that masking cannot remove the color codes
-        message = mask_secrets(super().format(record))
+        message = super().format(record)
         color = self.COLORS.get(record.levelno)
         if not color:
             return message

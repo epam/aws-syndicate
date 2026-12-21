@@ -58,9 +58,9 @@ _LINE_START_RE = re.compile(r'[ \t]*(?:export[ \t]+)?')
 
 # Quoted values
 _QUOTED_VALUE_RE = re.compile(
-    # \"value\" in escaped JSON. The value ends at a \" that is not escaped
-    # itself: an escaped quote inside the value looks like \\\"
-    r'(?P<eq>\\[\'"])(?P<ev>[^\n]*?)(?<!\\)(?P=eq)'
+    # In twice-encoded JSON each literal backslash becomes four. A closing
+    # quote adds one backslash to that run, an embedded quote adds three.
+    r'(?P<eq>\\[\'"])(?P<ev>[^\n]*?(?<!\\)(?:\\{4})*)(?P=eq)'
     r'|"(?P<dv>(?:[^"\\\n]|\\.)*)"'   # "value"
     r"|'(?P<sv>(?:[^'\\\n]|\\.)*)'"   # 'value'
 )
@@ -93,7 +93,9 @@ _STANDALONE_PATTERNS = [
 # The shortest JSON header with "alg" takes 14 characters in base64url.
 _JWT_CANDIDATE_RE = re.compile(
     r'(?<![A-Za-z0-9_\-])(?P<header>[A-Za-z0-9_\-]{14,})'
-    r'\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]*){0,2}'
+    # Direct encryption leaves the encrypted-key segment empty.
+    r'(?:\.(?P<direct>(?:\.[A-Za-z0-9_\-]+){3})'
+    r'|\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]*){0,2})'
     r'(?![A-Za-z0-9_\-])'
 )
 _MAX_JWT_HEADER_LENGTH = 4096
@@ -193,19 +195,23 @@ def _mask_pairs(text: str) -> str:
     return ''.join(parts)
 
 
-def _is_jwt_header(segment: str) -> bool:
+def _is_jwt_header(segment: str, *, encrypted: bool) -> bool:
     if len(segment) > _MAX_JWT_HEADER_LENGTH:
         return False
     try:
         header = json.loads(
             base64.urlsafe_b64decode(segment + '=' * (-len(segment) % 4)))
-    except (binascii.Error, ValueError):
+    except (binascii.Error, ValueError, RecursionError):
         return False
-    return isinstance(header, dict) and 'alg' in header
+    return (isinstance(header, dict) and 'alg' in header
+            and (not encrypted or 'enc' in header))
 
 
 def _mask_jwt(match: re.Match) -> str:
-    return MASK if _is_jwt_header(match.group('header')) else match.group(0)
+    direct = match.group('direct') is not None
+    if _is_jwt_header(match.group('header'), encrypted=direct):
+        return MASK
+    return match.group(0)
 
 
 def mask_secrets(text: str) -> str:

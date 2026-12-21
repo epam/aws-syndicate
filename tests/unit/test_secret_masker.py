@@ -9,7 +9,9 @@ import unittest
 from unittest import mock
 
 from syndicate.commons.log_helper import (
-    ConsoleLogFormatter, SecretMaskingFormatter,
+    LOG_FORMAT_FOR_FILE,
+    ConsoleLogFormatter,
+    SecretMaskingFormatter,
 )
 from syndicate.commons.secret_masker import MASK, mask_secrets
 
@@ -141,6 +143,15 @@ class TestKeyValueMasking(MaskSecretsTestBase):
             self.assertNotIn(part, masked)
         self.assertIn('bob', masked)
 
+    def test_nested_json_preserves_fields_after_trailing_backslashes(self):
+        for count in range(1, 4):
+            with self.subTest(count=count):
+                secret = 'example"tail' + '\\' * count
+                data = {'PASSWORD': secret, 'user': 'bob'}
+                masked = mask_secrets(json.dumps(json.dumps(data)))
+                self.assertEqual(json.loads(json.loads(masked)),
+                                 {'PASSWORD': MASK, 'user': 'bob'})
+
     def test_empty_value_does_not_mask_next_line(self):
         text = 'LTI_PARAMETERS_TOKEN=\nAWS_REGION=eu-west-1\nTOKEN:\nnext'
         self.assertEqual(mask_secrets(text), text)
@@ -186,6 +197,13 @@ class TestStandaloneMasking(MaskSecretsTestBase):
         token = make_jwt('{"alg":"RSA-OAEP","enc":"A256GCM"}', '{}') + \
             '.aXY.dGFn'
         self.assertEqual(mask_secrets(f'jwe {token}.'), f'jwe {MASK}.')
+
+    def test_direct_jwe_has_an_empty_encrypted_key(self):
+        header = b64url('{"alg":"dir","enc":"A256GCM","typ":"JWT"}')
+        token = f'{header}..aXY.Y2lwaGVy.dGFn'
+        self.assertEqual(mask_secrets(f'jwt {token}.'), f'jwt {MASK}.')
+        other = b64url('{"alg":"HS256"}') + '..aXY.Y2lwaGVy.dGFn'
+        self.assertEqual(mask_secrets(other), other)
 
     def test_dotted_names_are_not_jwts(self):
         text = ('syndicate.core.helper.build_path '
@@ -267,6 +285,16 @@ class TestPerformance(MaskSecretsTestBase):
 
 
 class TestFormatters(MaskSecretsTestBase):
+
+    def test_first_env_line_is_masked_before_log_prefix_is_added(self):
+        message = 'PASSWORD=foo tail-secret\nPASSWORD=foo tail-secret\nok'
+        record = make_record('%s', (message,))
+        for formatter in (SecretMaskingFormatter(LOG_FORMAT_FOR_FILE),
+                          ConsoleLogFormatter()):
+            with self.subTest(formatter=type(formatter).__name__):
+                output = formatter.format(record)
+                self.assertIn(f'PASSWORD={MASK}\nPASSWORD={MASK}\nok', output)
+                self.assertEqual(record.getMessage(), message)
 
     def test_file_formatter_masks_message_and_traceback(self):
         formatter = SecretMaskingFormatter(fmt='%(message)s')
