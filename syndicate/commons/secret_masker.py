@@ -13,6 +13,9 @@
     See the License for the specific language governing permissions and
     limitations under the License.
 """
+import base64
+import binascii
+import json
 import os
 import re
 
@@ -27,7 +30,10 @@ KNOWN_SENSITIVE_ENV_VARS = (
     'AWS_SECURITY_TOKEN',
     'LTI_PARAMETERS_TOKEN',
 )
-# Shorter values are too likely to occur in ordinary text
+# Shorter values are too likely to occur in ordinary text. Values of the known
+# variables above are masked from a shorter length than values of other
+# variables with a sensitive name.
+_MIN_KNOWN_ENV_VALUE_LENGTH = 4
 _MIN_ENV_VALUE_LENGTH = 8
 
 # Names of variables and fields whose values are secret, for example
@@ -47,16 +53,24 @@ _NOT_SECRET_NAME_RE = re.compile(r'(?:_FILE|_PATH|_DIR)$', re.IGNORECASE)
 _KEY_RE = re.compile(
     r'(?<![\w.\-])(?P<key>[\w.\-]+)(?:\\?[\'"])?[ \t]*[:=][ \t]*'
 )
+# What can precede the name of an environment line: NAME=value, export NAME=
+_LINE_START_RE = re.compile(r'[ \t]*(?:export[ \t]+)?')
 
-# The value after the separator
-_VALUE_RE = re.compile(
-    r'(?P<eq>\\[\'"])(?P<ev>(?:(?!(?P=eq))[^\n])*)(?P=eq)'  # \"value\"
-    r'|"(?P<dv>(?:[^"\\\n]|\\.)*)"'                         # "value"
-    r"|'(?P<sv>(?:[^'\\\n]|\\.)*)'"                         # 'value'
-    r'|(?P<scheme>(?:Bearer|Basic)[ \t]+)?'                 # value
-    r'(?P<uv>[^\s&\x1b]+?)(?=[,;)}\]]*(?:[\s&\x1b]|$))',
-    re.IGNORECASE,
+# Quoted values
+_QUOTED_VALUE_RE = re.compile(
+    # \"value\" in escaped JSON. The value ends at a \" that is not escaped
+    # itself: an escaped quote inside the value looks like \\\"
+    r'(?P<eq>\\[\'"])(?P<ev>[^\n]*?)(?<!\\)(?P=eq)'
+    r'|"(?P<dv>(?:[^"\\\n]|\\.)*)"'   # "value"
+    r"|'(?P<sv>(?:[^'\\\n]|\\.)*)'"   # 'value'
 )
+_SCHEME_RE = re.compile(r'(?:Bearer|Basic)[ \t]+', re.IGNORECASE)
+# Unquoted values: of an environment line, of a URL query parameter, and in
+# other text
+_LINE_VALUE_RE = re.compile(r'[^\r\n\x1b]+')
+_URL_VALUE_RE = re.compile(r'[^\s&#\x1b]+')
+_TEXT_VALUE_RE = re.compile(r'[^\s\x1b]+')
+_TRAILING_PUNCTUATION = ',;)}]'
 _NOT_SECRET_VALUES = ('', 'None', 'null')
 
 # Values that are secret wherever they appear
@@ -68,13 +82,21 @@ _STANDALONE_PATTERNS = [
     (re.compile(
         r'(?:IQoJb3JpZ2luX2Vj|FwoGZXIvYXdz|FQoGZXIvYXdz)[A-Za-z0-9+/=]{20,}'),
      MASK),
-    # JWTs: header.payload.signature (the signature can be empty)
-    (re.compile(r'eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]*'),
-     MASK),
-    # Authorization header values
-    (re.compile(r'\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=\-]{8,}'),
+    # Bearer tokens. A standalone "Basic" is not masked, because it is common
+    # in ordinary text: it is masked only as a value of a sensitive name such
+    # as Authorization.
+    (re.compile(r'\b(Bearer)[ \t]+[A-Za-z0-9._~+/=\-]{16,}'),
      r'\1 ' + MASK),
 ]
+
+# A candidate JWT or JWE: three to five base64url parts separated by dots.
+# The shortest JSON header with "alg" takes 14 characters in base64url.
+_JWT_CANDIDATE_RE = re.compile(
+    r'(?<![A-Za-z0-9_\-])(?P<header>[A-Za-z0-9_\-]{14,})'
+    r'\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]*){0,2}'
+    r'(?![A-Za-z0-9_\-])'
+)
+_MAX_JWT_HEADER_LENGTH = 4096
 
 
 def _is_sensitive_name(name: str) -> bool:
@@ -86,29 +108,56 @@ def _sensitive_env_values() -> list:
     """Values of sensitive environment variables, the longest first"""
     values = set()
     for name, value in os.environ.items():
-        if len(value) < _MIN_ENV_VALUE_LENGTH:
+        if name in KNOWN_SENSITIVE_ENV_VARS:
+            min_length = _MIN_KNOWN_ENV_VALUE_LENGTH
+        elif _is_sensitive_name(name):
+            min_length = _MIN_ENV_VALUE_LENGTH
+        else:
             continue
-        if name in KNOWN_SENSITIVE_ENV_VARS or _is_sensitive_name(name):
+        if len(value) >= min_length:
             values.add(value)
     return sorted(values, key=len, reverse=True)
 
 
-def _mask_value(match: re.Match) -> str:
-    """Returns the value with the secret part masked, or None if the value is
-    not a secret"""
+def _is_line_start(text: str, key_start: int) -> bool:
+    """Whether the name starts an environment line such as NAME=value"""
+    line_start = text.rfind('\n', 0, key_start) + 1
+    prefix = _LINE_START_RE.match(text, line_start)
+    return prefix.end() == key_start
+
+
+def _mask_quoted_value(text: str, start: int):
+    """Returns (masked value, end) for a quoted value at start, or None"""
+    match = _QUOTED_VALUE_RE.match(text, start)
+    if not match:
+        return None
     if match.group('eq') is not None:
         quote, value = match.group('eq'), match.group('ev')
-        masked = f'{quote}{MASK}{quote}'
     elif match.group('dv') is not None:
-        value, masked = match.group('dv'), f'"{MASK}"'
-    elif match.group('sv') is not None:
-        value, masked = match.group('sv'), f"'{MASK}'"
+        quote, value = '"', match.group('dv')
     else:
-        value = match.group('uv')
-        masked = f'{match.group("scheme") or ""}{MASK}'
+        quote, value = "'", match.group('sv')
+    if value in _NOT_SECRET_VALUES:
+        return '', start
+    return f'{quote}{MASK}{quote}', match.end()
+
+
+def _mask_unquoted_value(text: str, start: int, value_re):
+    """Returns (masked value, end) for an unquoted value at start, or None"""
+    scheme = _SCHEME_RE.match(text, start)
+    value_start = scheme.end() if scheme else start
+    match = value_re.match(text, value_start)
+    if not match:
+        return None
+    value = match.group(0)
+    if value_re is _LINE_VALUE_RE:
+        value = value.rstrip()
+    else:
+        value = value.rstrip(_TRAILING_PUNCTUATION)
     if value in _NOT_SECRET_VALUES:
         return None
-    return masked
+    return f'{scheme.group(0) if scheme else ""}{MASK}', \
+        value_start + len(value)
 
 
 def _mask_pairs(text: str) -> str:
@@ -125,15 +174,38 @@ def _mask_pairs(text: str) -> str:
         if not _is_sensitive_name(key_match.group('key')):
             # the value is scanned too: it can hold a pair, as a URL does
             continue
-        value_match = _VALUE_RE.match(text, value_start)
-        if not value_match:
-            continue
-        masked = _mask_value(value_match)
+
+        masked = _mask_quoted_value(text, value_start)
+        if masked is None:
+            key_start = key_match.start('key')
+            if key_start > 0 and text[key_start - 1] in '?&':
+                value_re = _URL_VALUE_RE
+            elif key_match.group(0).rstrip().endswith('=') and \
+                    _is_line_start(text, key_start):
+                value_re = _LINE_VALUE_RE
+            else:
+                value_re = _TEXT_VALUE_RE
+            masked = _mask_unquoted_value(text, value_start, value_re)
         if masked is not None:
-            parts.append(masked)
-            pos = value_match.end()
+            parts.append(masked[0])
+            pos = masked[1]
     parts.append(text[pos:])
     return ''.join(parts)
+
+
+def _is_jwt_header(segment: str) -> bool:
+    if len(segment) > _MAX_JWT_HEADER_LENGTH:
+        return False
+    try:
+        header = json.loads(
+            base64.urlsafe_b64decode(segment + '=' * (-len(segment) % 4)))
+    except (binascii.Error, ValueError):
+        return False
+    return isinstance(header, dict) and 'alg' in header
+
+
+def _mask_jwt(match: re.Match) -> str:
+    return MASK if _is_jwt_header(match.group('header')) else match.group(0)
 
 
 def mask_secrets(text: str) -> str:
@@ -144,6 +216,7 @@ def mask_secrets(text: str) -> str:
     for value in _sensitive_env_values():
         text = text.replace(value, MASK)
     text = _mask_pairs(text)
+    text = _JWT_CANDIDATE_RE.sub(_mask_jwt, text)
     for pattern, replacement in _STANDALONE_PATTERNS:
         text = pattern.sub(replacement, text)
     return text

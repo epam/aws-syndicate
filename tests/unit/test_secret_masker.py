@@ -1,5 +1,8 @@
+import base64
+import json
 import logging
 import os
+import statistics
 import sys
 import time
 import unittest
@@ -20,6 +23,16 @@ JWT = ('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.'
        'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c')
 LTI_TOKEN = 'lti-opaque-value-123'
 SECRETS = (ACCESS_KEY_ID, SECRET_KEY, SESSION_TOKEN, JWT, LTI_TOKEN)
+
+
+def b64url(data: str) -> str:
+    return base64.urlsafe_b64encode(data.encode()).decode().rstrip('=')
+
+
+def make_jwt(header: str, payload: str, signature='c2lnbmF0dXJl') -> str:
+    """A compact token with the given JSON header and payload"""
+    json.loads(header), json.loads(payload)
+    return f'{b64url(header)}.{b64url(payload)}.{signature}'
 
 SANDBOX_ENV = {
     'AWS_ACCESS_KEY_ID': ACCESS_KEY_ID,
@@ -96,14 +109,37 @@ class TestKeyValueMasking(MaskSecretsTestBase):
     def test_unquoted_values(self):
         cases = {
             'PASSWORD=abc,def': f'PASSWORD={MASK}',
-            'PASSWORD=abc,def other': f'PASSWORD={MASK} other',
             'f(token=abc123), next': f'f(token={MASK}), next',
+            'x password=abc,def other': f'x password={MASK} other',
+            'x password=alpha&tail other': f'x password={MASK} other',
             'Token: Bearer opaque': f'Token: Bearer {MASK}',
             'Authorization: Basic dXNlcjpwYXNz': f'Authorization: Basic {MASK}',
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(mask_secrets(text), expected)
+
+    def test_env_lines_are_masked_to_the_end_of_line(self):
+        cases = {
+            'PASSWORD=foo bar': f'PASSWORD={MASK}',
+            'PASSWORD=alpha&tail-secret': f'PASSWORD={MASK}',
+            '  export DB_PASSWORD=a b c  \nHOME=/root':
+                f'  export DB_PASSWORD={MASK}  \nHOME=/root',
+            'PASSWORD=foo bar\r\nnext': f'PASSWORD={MASK}\r\nnext',
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), expected)
+
+    def test_nested_escaped_json(self):
+        # a secret that exists only in the child process, so the environment
+        # of Syndicate can't mask it
+        secret = 'example"trailing-secret\\end'
+        text = json.dumps(json.dumps({'PASSWORD': secret, 'user': 'bob'}))
+        masked = mask_secrets(text)
+        for part in ('example', 'trailing-secret', 'end'):
+            self.assertNotIn(part, masked)
+        self.assertIn('bob', masked)
 
     def test_empty_value_does_not_mask_next_line(self):
         text = 'LTI_PARAMETERS_TOKEN=\nAWS_REGION=eu-west-1\nTOKEN:\nnext'
@@ -134,16 +170,48 @@ class TestStandaloneMasking(MaskSecretsTestBase):
         self.assert_no_secrets(mask_secrets(text),
                                (ACCESS_KEY_ID, SESSION_TOKEN, JWT))
 
-    def test_short_jwt(self):
-        short_jwt = 'eyJhbGciOiJub25lIn0.eyJ9.'
-        self.assertEqual(mask_secrets(f'jwt {short_jwt} end'),
-                         f'jwt {MASK} end')
+    def test_jwts_with_any_json_encoding(self):
+        headers = ('{"alg":"HS256","typ":"JWT"}', '{ "alg": "none" }',
+                   '{"typ":"JWT","alg":"RS256"}')
+        payloads = ('{"sub":"alice"}', '{ "sub": "alice" }', '{}')
+        for header in headers:
+            for payload in payloads:
+                for signature in ('c2lnbmF0dXJl', ''):
+                    token = make_jwt(header, payload, signature)
+                    with self.subTest(token=token):
+                        self.assertEqual(mask_secrets(f'jwt {token} end'),
+                                         f'jwt {MASK} end')
+
+    def test_jwe_is_masked(self):
+        token = make_jwt('{"alg":"RSA-OAEP","enc":"A256GCM"}', '{}') + \
+            '.aXY.dGFn'
+        self.assertEqual(mask_secrets(f'jwe {token}.'), f'jwe {MASK}.')
+
+    def test_dotted_names_are_not_jwts(self):
+        text = ('syndicate.core.helper.build_path '
+                'my-very-long-host-name.example.com.local '
+                + make_jwt('{"typ":"JWT"}', '{}'))  # no alg: not a JWT
+        self.assertEqual(mask_secrets(text), text)
+
+    def test_basic_in_text_is_not_masked(self):
+        text = 'Basic configuration complete'
+        self.assertEqual(mask_secrets(text), text)
+        self.assertEqual(mask_secrets('Bearer authentication is on'),
+                         'Bearer authentication is on')
 
     def test_standalone_env_values(self):
         # print(os.environ['AWS_SECRET_ACCESS_KEY']) in a student's handler
         os.environ.update(SANDBOX_ENV)
         text = f'{SECRET_KEY}\n{LTI_TOKEN}\nkey={SECRET_KEY}x'
         self.assert_no_secrets(mask_secrets(text))
+
+    def test_short_values_of_known_vars(self):
+        os.environ['LTI_PARAMETERS_TOKEN'] = 'abc1234'
+        os.environ['OTHER_TOKEN'] = 'abc5678'
+        self.assertEqual(mask_secrets('raw abc1234 abc5678'),
+                         f'raw {MASK} abc5678')
+        os.environ['LTI_PARAMETERS_TOKEN'] = 'abc'  # too short to mask
+        self.assertEqual(mask_secrets('abc'), 'abc')
 
     def test_env_values_of_other_sensitive_vars(self):
         os.environ.update({'DB_PASSWORD': 'Sup3r-Secr3t!',
@@ -165,20 +233,37 @@ class TestStandaloneMasking(MaskSecretsTestBase):
 
 class TestPerformance(MaskSecretsTestBase):
 
+    @staticmethod
+    def measure(text):
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            mask_secrets(text)
+            times.append(time.perf_counter() - start)
+        return statistics.median(times)
+
     def test_time_grows_linearly(self):
-        inputs = [
-            'token ' * 5000,
-            'token' * 5000,
-            'a' * 30000,
-            'token=' + 'a,' * 10000,
-            "PASSWORD='" + 'a' * 30000,
-            'eyJ' + 'a' * 30000,
-        ]
-        for text in inputs:
-            with self.subTest(text=text[:20]):
-                start = time.perf_counter()
-                mask_secrets(text)
-                self.assertLess(time.perf_counter() - start, 0.5)
+        # a quadratic scan takes about 16 times longer on a 4 times longer
+        # input, a linear one about 4 times
+        inputs = {
+            'repeated name': lambda n: 'token' * (n // 5),
+            'names and spaces': lambda n: 'token ' * (n // 6),
+            'long name': lambda n: 'a' * n,
+            'commas after a value': lambda n: 'x token=x' + ',' * n + 'end',
+            'letters and commas': lambda n: 'x token=' + 'a,' * (n // 2),
+            'unterminated quote': lambda n: "PASSWORD='" + 'a' * n,
+            'unterminated escaped quote':
+                lambda n: 'PASSWORD=\\"' + 'a' * n,
+            'escaped quotes': lambda n: 'TOKEN=\\"' * (n // 9),
+            'jwt candidates': lambda n: 'eyJ' + 'a' * n + '.b.c',
+            'dotted parts': lambda n: 'abcdefghijklmnop.' * (n // 17),
+        }
+        for name, make_text in inputs.items():
+            with self.subTest(name):
+                small = self.measure(make_text(20000))
+                large = self.measure(make_text(80000))
+                self.assertLess(large, 0.5)
+                self.assertLess(large, small * 8 + 0.005)
 
 
 class TestFormatters(MaskSecretsTestBase):
