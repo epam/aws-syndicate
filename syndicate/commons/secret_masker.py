@@ -51,10 +51,10 @@ _NOT_SECRET_NAME_RE = re.compile(r'(?:_FILE|_PATH|_DIR)$', re.IGNORECASE)
 # "NAME"=, \"NAME\":. The lookbehind makes the scan start only at the
 # beginning of a name, which keeps it linear.
 _KEY_RE = re.compile(
-    r'(?<![\w.\-])(?P<key>[\w.\-]+)(?:\\?[\'"])?[ \t]*[:=][ \t]*'
+    r'(?<![\w.\-])(?P<key>[\w.\-]+)(?P<quote>\\?[\'"])?[ \t]*[:=][ \t]*'
 )
-# A mapping or list of mappings in a JSON or Python representation.
-_OBJECT_START_RE = re.compile(r'(?:\[[ \t]*)?\{[ \t]*\\?[\'"]')
+_CONTAINER_START_RE = re.compile(r'\s*(?=[{\[])')
+_FIELD_SEPARATOR_RE = re.compile(r'\s*:')
 
 # Botocore debug logs can contain the raw XML response from STS.
 _STS_ELEMENT_RE = re.compile(
@@ -174,6 +174,49 @@ def _mask_unquoted_value(text: str, start: int, value_re):
         value_start + len(value)
 
 
+def _mask_container(text: str, start: int, quote: str) -> tuple[str, int]:
+    """Consume a sensitive mapping or list without crossing into sibling fields."""
+    # Keep the structure of quoted credential records. For opaque assignments
+    # and non-string values, replace the whole container with one mask.
+    opaque = f'{quote}{MASK}{quote}'
+    preserve = bool(quote)
+    parts = []
+    stack = []
+    pos = last = start
+    while pos < len(text):
+        char = text[pos]
+        if char in '{[':
+            stack.append('}' if char == '{' else ']')
+        elif char in '}]':
+            if char != stack.pop():
+                break
+            if not stack:
+                if preserve and parts:
+                    parts.append(text[last:pos + 1])
+                    return ''.join(parts), pos + 1
+                return opaque, pos + 1
+        elif char == '\\' and text.startswith(('\\n', '\\r', '\\t'), pos):
+            # Whitespace between fields of twice-encoded, indented JSON.
+            pos += 2
+            continue
+        elif char in '"\'\\':
+            string = _QUOTED_VALUE_RE.match(text, pos)
+            if not string:
+                break
+            end = string.end()
+            if preserve and not _FIELD_SEPARATOR_RE.match(text, end):
+                delimiter = string.group('eq') or char
+                parts.extend((text[last:pos], delimiter, MASK, delimiter))
+                last = end
+            pos = end
+            continue
+        elif char not in ':,' and not char.isspace():
+            preserve = False
+        pos += 1
+    # A truncated container has no reliable end boundary.
+    return opaque, len(text)
+
+
 def _mask_pairs(text: str) -> str:
     """Masks the values of NAME=value pairs whose name is sensitive"""
     parts = []
@@ -189,14 +232,6 @@ def _mask_pairs(text: str) -> str:
         if not _is_sensitive_name(key_match.group('key')):
             # the value is scanned too: it can hold a pair, as a URL does
             continue
-        container = _OBJECT_START_RE.match(text, value_start)
-        if container:
-            # Scan nested credentials from the first sensitive field. Keep
-            # treating opaque assignments like TOKEN={"value":...} as secrets.
-            child = _KEY_RE.match(text, container.end())
-            if child and _is_sensitive_name(child.group('key')):
-                continue
-
         masked = _mask_quoted_value(text, value_start)
         if masked is None:
             key_start = key_match.start('key')
@@ -207,6 +242,17 @@ def _mask_pairs(text: str) -> str:
                 value_re = _LINE_VALUE_RE
             else:
                 value_re = _TEXT_VALUE_RE
+            quote = key_match.group('quote') or ''
+            container = _CONTAINER_START_RE.match(text, value_start)
+            if container and (quote or container.end() == value_start):
+                parts.append(text[value_start:container.end()])
+                replacement, pos = _mask_container(text, container.end(), quote)
+                # An unquoted password can start with brackets and continue
+                # past them. Apply the same boundary as a scalar assignment.
+                if not quote and (suffix := value_re.match(text, pos)):
+                    pos = suffix.end()
+                parts.append(replacement)
+                continue
             masked = _mask_unquoted_value(text, value_start, value_re)
         if masked is not None:
             parts.append(masked[0])

@@ -113,6 +113,48 @@ class TestKeyValueMasking(MaskSecretsTestBase):
         self.assertEqual(mask_secrets('Credentials=opaque'), 'Credentials=****')
         self.assertEqual(mask_secrets('TOKEN={"value":"opaque"}'), 'TOKEN=****')
 
+    def test_sensitive_containers_hide_all_children_and_keep_siblings(self):
+        cases = [
+            ('TOKEN', {'value': 'child-opaque'}),
+            ('AWS_CREDENTIALS', {'access': 'child-id', 'secret': 'child-key'}),
+            ('secret', ['child-one', 'child-two']),
+            ('Credentials', {'Expiration': '2026-12-21',
+                             'SecretAccessKey': 'child-sk'}),
+            ('TOKEN', {'SessionToken': 'child-first', 'value': 'child-next'}),
+            ('secret', [{'value': 'child-]"\\}'}, ['child-second'], 123456]),
+        ]
+        for key, value in cases:
+            data = {key: value, 'ok': True}
+            for options in ({}, {'indent': 2}, {'separators': (',', ':')}):
+                with self.subTest(key=key, options=options):
+                    text = json.dumps(data, **options)
+                    masked = mask_secrets(text)
+                    self.assertNotIn('child-', masked)
+                    self.assertNotIn('123456', masked)
+                    self.assertIn(MASK, masked)
+                    self.assertTrue(json.loads(masked)['ok'])
+                    self.assertEqual(mask_secrets(masked), masked)
+                    escaped = mask_secrets(json.dumps(text))
+                    self.assertNotIn('child-', escaped)
+                    self.assertTrue(json.loads(json.loads(escaped))['ok'])
+            self.assertNotIn('child-', mask_secrets(repr(data)))
+
+    def test_container_with_whitespace_around_separators(self):
+        text = '{"TOKEN":\n  {"value" : "child-secret"}, "ok": true}'
+        self.assertEqual(json.loads(mask_secrets(text)),
+                         {'TOKEN': {'value': MASK}, 'ok': True})
+
+    def test_opaque_container_assignments(self):
+        for text in ('log TOKEN={"value": "child-opaque"} ok',
+                     'log TOKEN={\n "value": "child-multiline"\n} ok',
+                     'log TOKEN=[{"value": "child-]}"}] ok'):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), f'log TOKEN={MASK} ok')
+        self.assertEqual(mask_secrets('PASSWORD=[abc]tail secret'),
+                         f'PASSWORD={MASK}')
+        self.assertEqual(mask_secrets('log TOKEN={{}}tail ok'),
+                         f'log TOKEN={MASK} ok')
+
     def test_quoted_values_with_special_characters(self):
         cases = {
             'PASSWORD="abc\'def"': f'PASSWORD="{MASK}"',
@@ -284,6 +326,7 @@ class TestPerformance(MaskSecretsTestBase):
             'repeated name': lambda n: 'token' * (n // 5),
             'assignments on one line': lambda n:
                 'log ' + 'LTI_PARAMETERS_TOKEN=synthetic-value ' * (n // 10),
+            'nested arrays': lambda n: 'TOKEN=' + '[' * n + '1' + ']' * n,
             'names and spaces': lambda n: 'token ' * (n // 6),
             'long name': lambda n: 'a' * n,
             'commas after a value': lambda n: 'x token=x' + ',' * n + 'end',
@@ -304,6 +347,19 @@ class TestPerformance(MaskSecretsTestBase):
 
 
 class TestFormatters(MaskSecretsTestBase):
+
+    def test_child_only_container_values_are_masked(self):
+        record = make_record('%s', (json.dumps({
+            'TOKEN': {'value': 'child-opaque'},
+            'secret': ['child-one', 'child-two'], 'ok': True,
+        }),))
+        for formatter in (SecretMaskingFormatter(LOG_FORMAT_FOR_FILE),
+                          ConsoleLogFormatter()):
+            with self.subTest(formatter=type(formatter).__name__):
+                output = formatter.format(record)
+                self.assertNotIn('child-', output)
+                self.assertIn('"ok": true', output)
+                self.assertIn(MASK, output)
 
     def test_sts_debug_response_masks_child_credentials(self):
         # Botocore logs the response body as bytes before parsing it.
