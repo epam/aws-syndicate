@@ -52,8 +52,14 @@ class SecretMaskingFormatter(logging.Formatter):
         record = copy(record)
         record.msg = mask_secrets(record.getMessage())
         record.args = ()
-        # Exceptions and stack traces are appended during formatting.
-        return mask_secrets(super().format(record))
+        # Mask diagnostics separately so filename:line:function is preserved.
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = mask_secrets(record.exc_text)
+        if record.stack_info:
+            record.stack_info = mask_secrets(record.stack_info)
+        return super().format(record)
 
 
 class ConsoleLogFormatter(SecretMaskingFormatter):

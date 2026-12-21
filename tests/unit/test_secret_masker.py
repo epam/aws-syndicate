@@ -155,6 +155,39 @@ class TestKeyValueMasking(MaskSecretsTestBase):
         self.assertEqual(mask_secrets('log TOKEN={{}}tail ok'),
                          f'log TOKEN={MASK} ok')
 
+    def test_broken_containers_preserve_following_diagnostics(self):
+        cases = [
+            "AssertionError: {'Credentials': {'AccessKeyId': 'child-[95 chars]123}} != None",
+            'ERROR invalid token: [see child-docs',
+            'TOKEN={\n  "value": "child-secret',
+            'TOKEN={\n  "value": "child-secret",',
+            "TOKEN=['child-secret'}",
+            'Authorization: {',
+        ]
+        tail = '\ntest_2 ... FAILED\nTOKEN=another-secret\nFAILED (failures=2)'
+        for text in cases:
+            with self.subTest(text=text):
+                masked = mask_secrets(text + tail)
+                self.assertNotIn('child-', masked)
+                self.assertTrue(masked.endswith(tail.replace('another-secret', MASK)))
+        for diagnostic in ('[INFO] next test', '2 failed'):
+            text = 'ERROR invalid token: [see docs\r\n' + diagnostic
+            self.assertEqual(mask_secrets(text),
+                             f'ERROR invalid token: {MASK}\r\n{diagnostic}')
+
+    def test_container_delimiters_and_sibling_arguments(self):
+        for suffix in (')', ", user='alice')", ",user='alice')"):
+            with self.subTest(suffix=suffix):
+                text = "foo(TOKEN={'value': 'child-secret'}" + suffix
+                self.assertEqual(mask_secrets(text), f'foo(TOKEN={MASK}{suffix}')
+        data = {'b': 'TOKEN={"x": "child-secret"}', 'ok': True}
+        self.assertEqual(json.loads(mask_secrets(json.dumps(data))),
+                         {'b': f'TOKEN={MASK}', 'ok': True})
+
+    def test_assertion_comparison(self):
+        self.assertEqual(mask_secrets("E   assert api_token == 'child-secret'"),
+                         f"E   assert api_token == '{MASK}'")
+
     def test_quoted_values_with_special_characters(self):
         cases = {
             'PASSWORD="abc\'def"': f'PASSWORD="{MASK}"',
@@ -347,6 +380,20 @@ class TestPerformance(MaskSecretsTestBase):
 
 
 class TestFormatters(MaskSecretsTestBase):
+
+    def test_source_location_and_cached_diagnostics(self):
+        record = logging.LogRecord(
+            'syndicate', logging.INFO, 'secret_masker.py', 42,
+            'TOKEN=child-message', (), None, func='my_func')
+        record.exc_text = 'ValueError: PASSWORD=child-error'
+        record.stack_info = 'Stack trace: TOKEN=child-stack'
+        output = SecretMaskingFormatter(LOG_FORMAT_FOR_FILE).format(record)
+        self.assertIn('secret_masker.py:42:my_func LOG: TOKEN=****', output)
+        self.assertIn('ValueError: PASSWORD=****', output)
+        self.assertIn('Stack trace: TOKEN=****', output)
+        self.assertNotIn('child-', output)
+        self.assertIn('child-error', record.exc_text)
+        self.assertIn('child-stack', record.stack_info)
 
     def test_child_only_container_values_are_masked(self):
         record = make_record('%s', (json.dumps({

@@ -51,10 +51,17 @@ _NOT_SECRET_NAME_RE = re.compile(r'(?:_FILE|_PATH|_DIR)$', re.IGNORECASE)
 # "NAME"=, \"NAME\":. The lookbehind makes the scan start only at the
 # beginning of a name, which keeps it linear.
 _KEY_RE = re.compile(
-    r'(?<![\w.\-])(?P<key>[\w.\-]+)(?P<quote>\\?[\'"])?[ \t]*[:=][ \t]*'
+    r'(?<![\w.\-])(?P<key>[\w.\-]+)(?P<quote>\\?[\'"])?[ \t]*(?:==|[:=])[ \t]*'
 )
 _CONTAINER_START_RE = re.compile(r'\s*(?=[{\[])')
 _FIELD_SEPARATOR_RE = re.compile(r'\s*:')
+# A test failure may truncate a repr mid-container. Only continue across a
+# line break when the next line looks like part of a JSON or Python value.
+_CONTAINER_CONTINUATION_RE = re.compile(
+    r'[ \t]*(?:[{}\],:\'"\r\n]|\\["\']|\[(?![A-Z]+\])'
+    r'|-?\d[\d.eE+-]*(?=[ \t]*(?:[,\]}\r\n]|$))'
+    r'|(?:true|false|null|True|False|None)\b)'
+)
 
 # Botocore debug logs can contain the raw XML response from STS.
 _STS_ELEMENT_RE = re.compile(
@@ -195,6 +202,12 @@ def _mask_container(text: str, start: int, quote: str) -> tuple[str, int]:
                     parts.append(text[last:pos + 1])
                     return ''.join(parts), pos + 1
                 return opaque, pos + 1
+        elif char in '\r\n':
+            next_line = pos + (2 if text.startswith('\r\n', pos) else 1)
+            if not _CONTAINER_CONTINUATION_RE.match(text, next_line):
+                return opaque, pos
+            pos = next_line
+            continue
         elif char == '\\' and text.startswith(('\\n', '\\r', '\\t'), pos):
             # Whitespace between fields of twice-encoded, indented JSON.
             pos += 2
@@ -213,8 +226,10 @@ def _mask_container(text: str, start: int, quote: str) -> tuple[str, int]:
         elif char not in ':,' and not char.isspace():
             preserve = False
         pos += 1
-    # A truncated container has no reliable end boundary.
-    return opaque, len(text)
+    # A broken quote or mismatched bracket invalidates the current line.
+    # The rest of the record can contain other tests and their tracebacks.
+    end = text.find('\n', pos)
+    return opaque, len(text) if end == -1 else end
 
 
 def _mask_pairs(text: str) -> str:
@@ -249,8 +264,11 @@ def _mask_pairs(text: str) -> str:
                 replacement, pos = _mask_container(text, container.end(), quote)
                 # An unquoted password can start with brackets and continue
                 # past them. Apply the same boundary as a scalar assignment.
-                if not quote and (suffix := value_re.match(text, pos)):
-                    pos = suffix.end()
+                if not quote and pos < len(text) and \
+                        text[pos] not in _TRAILING_PUNCTUATION + '"\'':
+                    suffix = _mask_unquoted_value(text, pos, value_re)
+                    if suffix:
+                        pos = suffix[1]
                 parts.append(replacement)
                 continue
             masked = _mask_unquoted_value(text, value_start, value_re)
