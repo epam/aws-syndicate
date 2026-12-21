@@ -96,6 +96,23 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                 f'{{\\"LTI_PARAMETERS_TOKEN\\": \\"{LTI_TOKEN}\\"}}')
         self.assert_no_secrets(mask_secrets(text))
 
+    def test_credentials_object_preserves_structure_and_masks_first_field(self):
+        data = {'Credentials': {'SecretAccessKey': SECRET_KEY,
+                                'SessionToken': 'opaque-child-token'},
+                'ok': True}
+        expected = {'Credentials': {'SecretAccessKey': MASK,
+                                    'SessionToken': MASK},
+                    'ok': True}
+        self.assertEqual(json.loads(mask_secrets(json.dumps(data))), expected)
+        self.assertEqual(mask_secrets(repr(data)), repr(expected))
+        self.assertEqual(mask_secrets(json.dumps(json.dumps(data))),
+                         json.dumps(json.dumps(expected)))
+        wrapped = {'Credentials': [data['Credentials']]}
+        self.assertEqual(json.loads(mask_secrets(json.dumps(wrapped))),
+                         {'Credentials': [expected['Credentials']]})
+        self.assertEqual(mask_secrets('Credentials=opaque'), 'Credentials=****')
+        self.assertEqual(mask_secrets('TOKEN={"value":"opaque"}'), 'TOKEN=****')
+
     def test_quoted_values_with_special_characters(self):
         cases = {
             'PASSWORD="abc\'def"': f'PASSWORD="{MASK}"',
@@ -265,6 +282,8 @@ class TestPerformance(MaskSecretsTestBase):
         # input, a linear one about 4 times
         inputs = {
             'repeated name': lambda n: 'token' * (n // 5),
+            'assignments on one line': lambda n:
+                'log ' + 'LTI_PARAMETERS_TOKEN=synthetic-value ' * (n // 10),
             'names and spaces': lambda n: 'token ' * (n // 6),
             'long name': lambda n: 'a' * n,
             'commas after a value': lambda n: 'x token=x' + ',' * n + 'end',
@@ -285,6 +304,24 @@ class TestPerformance(MaskSecretsTestBase):
 
 
 class TestFormatters(MaskSecretsTestBase):
+
+    def test_sts_debug_response_masks_child_credentials(self):
+        # Botocore logs the response body as bytes before parsing it.
+        body = (b'<AssumeRoleResponse><AssumeRoleResult><Credentials>'
+                b'<AccessKeyId>child-id</AccessKeyId>'
+                b'<SecretAccessKey>child-key</SecretAccessKey>'
+                b'<SessionToken>child-token</SessionToken>'
+                b'<Expiration>2026-12-21T12:00:00Z</Expiration>'
+                b'</Credentials></AssumeRoleResult></AssumeRoleResponse>')
+        record = make_record('Response body:\n%s', (body,))
+        for formatter in (SecretMaskingFormatter(LOG_FORMAT_FOR_FILE),
+                          ConsoleLogFormatter()):
+            with self.subTest(formatter=type(formatter).__name__):
+                output = formatter.format(record)
+                self.assertNotIn('child-', output)
+                for tag in ('AccessKeyId', 'SecretAccessKey', 'SessionToken'):
+                    self.assertIn(f'<{tag}>{MASK}</{tag}>', output)
+                self.assertIn('<Expiration>2026-12-21T12:00:00Z', output)
 
     def test_first_env_line_is_masked_before_log_prefix_is_added(self):
         message = 'PASSWORD=foo tail-secret\nPASSWORD=foo tail-secret\nok'

@@ -53,6 +53,14 @@ _NOT_SECRET_NAME_RE = re.compile(r'(?:_FILE|_PATH|_DIR)$', re.IGNORECASE)
 _KEY_RE = re.compile(
     r'(?<![\w.\-])(?P<key>[\w.\-]+)(?:\\?[\'"])?[ \t]*[:=][ \t]*'
 )
+# A mapping or list of mappings in a JSON or Python representation.
+_OBJECT_START_RE = re.compile(r'(?:\[[ \t]*)?\{[ \t]*\\?[\'"]')
+
+# Botocore debug logs can contain the raw XML response from STS.
+_STS_ELEMENT_RE = re.compile(
+    r'<(?P<tag>AccessKeyId|SecretAccessKey|SessionToken)>[^<]+</(?P=tag)>'
+)
+
 # What can precede the name of an environment line: NAME=value, export NAME=
 _LINE_START_RE = re.compile(r'[ \t]*(?:export[ \t]+)?')
 
@@ -121,9 +129,13 @@ def _sensitive_env_values() -> list:
     return sorted(values, key=len, reverse=True)
 
 
-def _is_line_start(text: str, key_start: int) -> bool:
+def _is_line_start(text: str, search_start: int, key_start: int) -> bool:
     """Whether the name starts an environment line such as NAME=value"""
-    line_start = text.rfind('\n', 0, key_start) + 1
+    # A previous pair on this line rules out a line-start assignment.
+    # Only search the gap since that pair, even on very long lines.
+    line_start = text.rfind('\n', search_start, key_start) + 1
+    if line_start < search_start:
+        return False
     prefix = _LINE_START_RE.match(text, line_start)
     return prefix.end() == key_start
 
@@ -167,7 +179,8 @@ def _mask_pairs(text: str) -> str:
     parts = []
     pos = 0
     while True:
-        key_match = _KEY_RE.search(text, pos)
+        search_start = pos
+        key_match = _KEY_RE.search(text, search_start)
         if not key_match:
             break
         value_start = key_match.end()
@@ -176,6 +189,13 @@ def _mask_pairs(text: str) -> str:
         if not _is_sensitive_name(key_match.group('key')):
             # the value is scanned too: it can hold a pair, as a URL does
             continue
+        container = _OBJECT_START_RE.match(text, value_start)
+        if container:
+            # Scan nested credentials from the first sensitive field. Keep
+            # treating opaque assignments like TOKEN={"value":...} as secrets.
+            child = _KEY_RE.match(text, container.end())
+            if child and _is_sensitive_name(child.group('key')):
+                continue
 
         masked = _mask_quoted_value(text, value_start)
         if masked is None:
@@ -183,7 +203,7 @@ def _mask_pairs(text: str) -> str:
             if key_start > 0 and text[key_start - 1] in '?&':
                 value_re = _URL_VALUE_RE
             elif key_match.group(0).rstrip().endswith('=') and \
-                    _is_line_start(text, key_start):
+                    _is_line_start(text, search_start, key_start):
                 value_re = _LINE_VALUE_RE
             else:
                 value_re = _TEXT_VALUE_RE
@@ -221,6 +241,7 @@ def mask_secrets(text: str) -> str:
         return text
     for value in _sensitive_env_values():
         text = text.replace(value, MASK)
+    text = _STS_ELEMENT_RE.sub(r'<\g<tag>>' + MASK + r'</\g<tag>>', text)
     text = _mask_pairs(text)
     text = _JWT_CANDIDATE_RE.sub(_mask_jwt, text)
     for pattern, replacement in _STANDALONE_PATTERNS:
