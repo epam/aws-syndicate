@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 # [1.23.0] - Unreleased
+- Fixed `--help` of Syndicate commands failing with `TypeError` on Click 8.2 and later, and made the order of option aliases in the help stable
 - Fixed Java plugin SNAPSHOT publishing to Maven Central (added Central Portal snapshot repository)
 - Updated GitHub Actions to the latest major versions and improved CI workflows (reduced build matrix for publish runs, least-privilege permissions, removed redundant steps)
 - Extended Dependabot configuration to Maven and pip dependencies

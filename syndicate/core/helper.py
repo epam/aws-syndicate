@@ -16,6 +16,7 @@
 import concurrent.futures
 import getpass
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -541,14 +542,21 @@ class MultiWordOption(click.Option):
 
         option_names = self.opts
 
-        filtered = list(set([
+        # dict.fromkeys removes duplicates and keeps the order of the names
+        filtered = list(dict.fromkeys(
             name.replace('_', '-') for name in option_names
-        ]))
+        ))
 
         if not self.is_flag and not self.count:
-            filtered[-1] += f' {self.make_metavar()}'
+            filtered[-1] += f' {self._make_metavar(ctx)}'
 
         return ', '.join(filtered), help_record[1]
+
+    def _make_metavar(self, ctx):
+        # click 8.2 added the required ctx parameter to make_metavar
+        if 'ctx' in inspect.signature(self.make_metavar).parameters:
+            return self.make_metavar(ctx)
+        return self.make_metavar()
 
     @property
     def human_readable_name(self):
@@ -653,7 +661,7 @@ class ValidRegionParamType(click.types.StringParamType):
         _LOG.info(f"Value '{value}' is a valid region, returning..")
         return value
 
-    def get_metavar(self, param):
+    def get_metavar(self, param, ctx=None):
         shorten_regions = [ALL_REGIONS[0], "...", ALL_REGIONS[-1]]
         if self.allowed_all:
             shorten_regions.insert(0, self.ALL_VALUE)
@@ -686,7 +694,7 @@ class DictParamType(click.types.StringParamType):
         _LOG.info(f'Converted to such a dict: {result}')
         return result
 
-    def get_metavar(self, param):
+    def get_metavar(self, param, ctx=None):
         return f'KEY1{self.KEY_VALUE_SEPARATOR}VALUE1' \
                f'{self.ITEMS_SEPARATOR}KEY2{self.KEY_VALUE_SEPARATOR}VALUE2'
 
@@ -743,7 +751,7 @@ class DeepDictParamType(click.types.StringParamType):
             )
         return result
 
-    def get_metavar(self, param) -> str:
+    def get_metavar(self, param, ctx=None) -> str:
         return (
             f'MAIN_KEY1{self.MAIN_KEY_VALUE_SEPARATOR}'
             f'SUB_KEY1{self.SUB_KEY_VALUE_SEPARATOR}VALUE1{self.ITEMS_SEPARATOR}'
