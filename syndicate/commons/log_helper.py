@@ -22,6 +22,8 @@ from pathlib import Path
 from logging import DEBUG, INFO, WARNING, ERROR, CRITICAL
 from datetime import date
 
+from syndicate.commons.secret_masker import mask_secrets
+
 LOG_USER_HOME_FOLDER_NAME = '.syndicate_logs'
 LOG_FOLDER_NAME = 'logs'
 LOG_FILE_NAME = '%Y-%m-%d-syndicate.log'
@@ -39,6 +41,14 @@ LOG_FORMAT_FOR_FILE = (
 LOG_FORMAT_FOR_CONSOLE = '[%(levelname)s] %(message)s'
 
 
+class SecretMaskingFormatter(logging.Formatter):
+    """Logging Formatter that masks secrets in the formatted record,
+    including exception tracebacks"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_secrets(super().format(record))
+
+
 class ConsoleLogFormatter(logging.Formatter):
     """Logging Formatter to add colors to console logs"""
 
@@ -47,20 +57,25 @@ class ConsoleLogFormatter(logging.Formatter):
     yellow = '\x1b[0;33m'
     red = '\x1b[0;31m'
     reset = '\x1b[0m'
-    format = LOG_FORMAT_FOR_CONSOLE
 
-    FORMATS = {
-        DEBUG: grey + format + reset,
-        INFO: white + format + reset,
-        WARNING: yellow + format + reset,
-        ERROR: red + format + reset,
-        CRITICAL: red + format + reset
+    COLORS = {
+        DEBUG: grey,
+        INFO: white,
+        WARNING: yellow,
+        ERROR: red,
+        CRITICAL: red
     }
 
+    def __init__(self):
+        super().__init__(LOG_FORMAT_FOR_CONSOLE)
+
     def format(self, record: logging.LogRecord) -> str:
-        log_format = self.FORMATS.get(record.levelno)
-        console_formatter = logging.Formatter(log_format)
-        return console_formatter.format(record)
+        # mask before coloring, so that masking cannot remove the color codes
+        message = mask_secrets(super().format(record))
+        color = self.COLORS.get(record.levelno)
+        if not color:
+            return message
+        return f'{color}{message}{self.reset}'
 
 
 def get_project_log_file_path() -> str:
@@ -93,7 +108,8 @@ logging_config = {
     'disable_existing_loggers': False,
     'formatters': {
         'file_formatter': {
-            'format': LOG_FORMAT_FOR_FILE
+            '()': SecretMaskingFormatter,
+            'fmt': LOG_FORMAT_FOR_FILE
         },
         'console_formatter': {
             '()': ConsoleLogFormatter
