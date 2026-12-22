@@ -57,7 +57,7 @@ class RDSDBClusterGenerator(BaseDeploymentResourceGenerator):
 
     def _validate_master_password(self):
         to_validate = self._dict.get('master_user_password')
-        _LOG.info(f"Validating master password '{to_validate}'...")
+        _LOG.info('Validating master password...')
         error = None
         if not 8 <= len(to_validate) <= 100:
             error = "master password must contain from 8 to 100 characters"
@@ -113,7 +113,7 @@ class RDSDBInstanceGenerator(BaseDeploymentResourceGenerator):
 
     def _validate_master_password(self):
         to_validate = self._dict.get('master_password')
-        _LOG.info(f"Validating master password '{to_validate}'...")
+        _LOG.info('Validating master password...')
         error = None
         if not 8 <= len(to_validate) <= 100:
             error = "master password must contain from 8 to 100 characters"

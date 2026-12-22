@@ -1,3 +1,7 @@
+## 2026-12-21
+### Added
+- Added unit tests for masking secrets in Syndicate logs: environment dumps, quoted and escaped values, standalone credentials and tokens, console colors and processing time
+
 ## 2026-12-15
 ### Added
 - Added a unit test to verify that Lambda configuration updates complete before version publication

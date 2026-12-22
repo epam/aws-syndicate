@@ -13,14 +13,17 @@
     See the License for the specific language governing permissions and
     limitations under the License.
 """
+import getpass
 import logging
 import logging.config
-import getpass
 import os
 import sys
-from pathlib import Path
-from logging import DEBUG, INFO, WARNING, ERROR, CRITICAL
+from copy import copy
 from datetime import date
+from logging import CRITICAL, DEBUG, ERROR, INFO, WARNING
+from pathlib import Path
+
+from syndicate.commons.secret_masker import mask_secrets
 
 LOG_USER_HOME_FOLDER_NAME = '.syndicate_logs'
 LOG_FOLDER_NAME = 'logs'
@@ -39,7 +42,29 @@ LOG_FORMAT_FOR_FILE = (
 LOG_FORMAT_FOR_CONSOLE = '[%(levelname)s] %(message)s'
 
 
-class ConsoleLogFormatter(logging.Formatter):
+class SecretMaskingFormatter(logging.Formatter):
+    """Logging Formatter that masks secrets in the formatted record,
+    including exception tracebacks"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        # A log prefix would hide the start of the first environment line.
+        # Other handlers still need the original message and arguments.
+        record = copy(record)
+        record.msg = mask_secrets(record.getMessage())
+        record.args = ()
+        # Mask diagnostics separately so filename:line:function is preserved.
+        # Format the traceback first: it can contain secrets too.
+        exc_text = record.exc_text
+        if record.exc_info and not exc_text:
+            exc_text = self.formatException(record.exc_info)
+        if exc_text:
+            record.exc_text = mask_secrets(exc_text)
+        if record.stack_info:
+            record.stack_info = mask_secrets(record.stack_info)
+        return super().format(record)
+
+
+class ConsoleLogFormatter(SecretMaskingFormatter):
     """Logging Formatter to add colors to console logs"""
 
     grey = '\x1b[0;37m'
@@ -47,20 +72,25 @@ class ConsoleLogFormatter(logging.Formatter):
     yellow = '\x1b[0;33m'
     red = '\x1b[0;31m'
     reset = '\x1b[0m'
-    format = LOG_FORMAT_FOR_CONSOLE
 
-    FORMATS = {
-        DEBUG: grey + format + reset,
-        INFO: white + format + reset,
-        WARNING: yellow + format + reset,
-        ERROR: red + format + reset,
-        CRITICAL: red + format + reset
+    COLORS = {
+        DEBUG: grey,
+        INFO: white,
+        WARNING: yellow,
+        ERROR: red,
+        CRITICAL: red
     }
 
+    def __init__(self):
+        super().__init__(LOG_FORMAT_FOR_CONSOLE)
+
     def format(self, record: logging.LogRecord) -> str:
-        log_format = self.FORMATS.get(record.levelno)
-        console_formatter = logging.Formatter(log_format)
-        return console_formatter.format(record)
+        # mask before coloring, so that masking cannot remove the color codes
+        message = super().format(record)
+        color = self.COLORS.get(record.levelno)
+        if not color:
+            return message
+        return f'{color}{message}{self.reset}'
 
 
 def get_project_log_file_path() -> str:
@@ -93,7 +123,8 @@ logging_config = {
     'disable_existing_loggers': False,
     'formatters': {
         'file_formatter': {
-            'format': LOG_FORMAT_FOR_FILE
+            '()': SecretMaskingFormatter,
+            'fmt': LOG_FORMAT_FOR_FILE
         },
         'console_formatter': {
             '()': ConsoleLogFormatter
