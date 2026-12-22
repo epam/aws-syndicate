@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lambda updates now wait for the selected version to become active before creating or moving an alias. This requires `lambda:GetFunctionConfiguration` on the numbered version
 - Lambda updates no longer wait for an inactive version, because only an invocation can restore it. If the alias points to another version or does not exist, the update fails with instructions
 - Lambda updates stop if another deployment changes the alias between reading it and moving it to a different version, and explain what to check before the next update
+- Fixed an issue where removing an SQS, DynamoDB or Kinesis trigger of a Lambda could delete an event source mapping of another resource with a similar name, or of another Lambda
+- Fixed an issue where the `update` command failed for a Lambda with an existing Kinesis trigger
 - Syndicate logs now mask AWS credentials, session tokens, JWTs and values of sensitive variables such as `LTI_PARAMETERS_TOKEN`, including the output of `syndicate test`
 - Removed RDS and DocumentDB master passwords from the logs of the `generate meta` commands
 

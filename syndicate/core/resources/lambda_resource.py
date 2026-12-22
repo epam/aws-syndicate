@@ -81,6 +81,22 @@ _VOLATILE_CONFIGURATION_FIELDS = {
 }
 
 
+def _is_event_source(arn: str, service: str, name: str) -> bool:
+    """
+    Checks that the ARN belongs to the resource with exactly this name.
+
+    SQS: arn:aws:sqs:<region>:<account>:<name>
+    Kinesis: arn:aws:kinesis:<region>:<account>:stream/<name>
+    DynamoDB: arn:aws:dynamodb:<region>:<account>:table/<name>/stream/<label>
+    """
+    # The label of a DynamoDB stream contains colons
+    parts = arn.split(':', 5)
+    if len(parts) != 6 or parts[2] != service:
+        return False
+    resource = parts[5].split('/')
+    return name == (resource[0] if len(resource) == 1 else resource[1])
+
+
 def _comparable_configuration(configuration: dict) -> dict:
     result = {k: v for k, v in configuration.items()
               if k not in _VOLATILE_CONFIGURATION_FIELDS}
@@ -1133,7 +1149,22 @@ class LambdaResource(BaseResource):
         _LOG.debug('Waiting for activation policy %s...', policy_name)
         time.sleep(10)
 
-        self._add_kinesis_event_source(lambda_arn, stream_arn, trigger_meta)
+        # A changed trigger is removed before this call. While it is being
+        # deleted, it cannot be updated, but the creation is retried.
+        event_source = next(
+            (source for source in self.lambda_conn.list_event_sources(
+                event_source_arn=stream_arn, function_name=lambda_arn)
+             if source.get('State') != 'Deleting'), None)
+        if event_source:
+            _LOG.info(f'Lambda event source mapping for source arn '
+                      f'{stream_arn} and lambda arn {lambda_arn} was found. '
+                      f'Updating it')
+            self.lambda_conn.update_event_source(
+                event_source['UUID'], function_name=lambda_arn,
+                batch_size=trigger_meta['batch_size'])
+        else:
+            self._add_kinesis_event_source(lambda_arn, stream_arn,
+                                           trigger_meta)
         _LOG.info('Lambda %s subscribed to kinesis stream %s', lambda_name,
                   stream_name)
 
@@ -1235,7 +1266,7 @@ class LambdaResource(BaseResource):
         target_queue = trigger_meta['target_queue']
         self._remove_event_source(
             lambda_name=lambda_name, lambda_arn=lambda_arn,
-            event_source_name=target_queue)
+            service='sqs', event_source_name=target_queue)
 
     @retry()
     def _remove_dynamodb_trigger(self, lambda_name, lambda_arn, trigger_meta):
@@ -1245,7 +1276,7 @@ class LambdaResource(BaseResource):
         target_table = trigger_meta['target_table']
         self._remove_event_source(
             lambda_name=lambda_name, lambda_arn=lambda_arn,
-            event_source_name=target_table)
+            service='dynamodb', event_source_name=target_table)
 
     @retry()
     def _remove_kinesis_stream_trigger(self, lambda_name, lambda_arn,
@@ -1256,16 +1287,19 @@ class LambdaResource(BaseResource):
         target_stream = trigger_meta['target_stream']
         self._remove_event_source(
             lambda_name=lambda_name, lambda_arn=lambda_arn,
-            event_source_name=target_stream)
+            service='kinesis', event_source_name=target_stream)
 
-    def _remove_event_source(self, lambda_name, lambda_arn, event_source_name):
+    def _remove_event_source(self, lambda_name, lambda_arn, service,
+                             event_source_name):
         """ Remove event source from lambda triggers.
         SQS, DynamoDB, Kinezis, Kafka and MQ resources are considered
         as event sources according to AWS """
         uuid = None
         event_sources = self.lambda_conn.triggers_list(lambda_name=lambda_arn)
         for event_source in event_sources:
-            if event_source_name in event_source['EventSourceArn']:
+            # Self-managed Kafka mappings have no EventSourceArn
+            if _is_event_source(event_source.get('EventSourceArn', ''),
+                                service, event_source_name):
                 uuid = event_source['UUID']
                 break
         if uuid:

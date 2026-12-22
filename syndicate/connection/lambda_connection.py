@@ -424,7 +424,9 @@ class LambdaConnection(object):
         token = response.get('NextMarker')
         mappings.extend(response.get('EventSourceMappings'))
         while token:
-            response = self.client.list_event_source_mappings(Marker=token)
+            # Without FunctionName AWS returns mappings of all functions
+            response = self.client.list_event_source_mappings(
+                FunctionName=lambda_name, Marker=token)
             token = response.get('NextMarker')
             mappings.extend(response.get('EventSourceMappings'))
         return mappings
