@@ -395,7 +395,7 @@ def continue_deploy_resources(resources, latest_deploy_output):
     if not resources:
         USER_LOG.info('Skipping deployment because all specified resources '
                       'already deployed')
-        return True, latest_deploy_output, []
+        return True, latest_deploy_output
 
     return deploy_resources(resources)
 
@@ -543,6 +543,10 @@ def create_deployment_resources(
             latest_deploy_output if latest_deploy_output else {})
     else:
         success, output = deploy_resources(resources_list)
+
+    if latest_deploy_output:
+        # Triggers of existing Lambdas are not changed by the deployment
+        _keep_previous_event_sources(latest_deploy_output, output)
 
     # remove failed output from bucket
     if is_ld_output_regular is False:
@@ -1072,8 +1076,9 @@ def is_deploy_exist(bundle_name, deploy_name):
 
 def _keep_previous_event_sources(old_output: dict, new_output: dict) -> None:
     """
-    After a failure the new output contains the requested triggers of a Lambda
-    and not the applied ones. The next update needs the earlier ones too.
+    After a failed update, or a deployment over an existing Lambda, the new
+    output contains the requested triggers and not the applied ones. The next
+    update needs the earlier ones too.
     """
     for arn, meta in new_output.items():
         if meta['resource_meta']['resource_type'] != LAMBDA_TYPE:
@@ -1083,7 +1088,8 @@ def _keep_previous_event_sources(old_output: dict, new_output: dict) -> None:
             for old_arn, old_meta in old_output.items()
             if old_arn.split(':')[:7] == arn.split(':')[:7]
             for trigger in get_event_sources_history(old_meta)]
-        if history:
+        requested = meta['resource_meta'].get('event_sources', [])
+        if any(each not in requested for each in history):
             meta[PREVIOUS_EVENT_SOURCES] = [
                 each for i, each in enumerate(history)
                 if each not in history[:i]]
