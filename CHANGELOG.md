@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lambda updates stop if another deployment changes the alias between reading it and moving it to a different version, and explain what to check before the next update
 - Fixed an issue where removing an SQS, DynamoDB or Kinesis trigger of a Lambda could delete an event source mapping of another resource with a similar name, or of another Lambda
 - Fixed an issue where the `update` command failed for a Lambda with an existing Kinesis trigger
+- Fixed an issue where changing an SQS trigger of a Lambda made the `update` command fail and left the Lambda without the trigger. Changed SQS, DynamoDB and Kinesis triggers are now updated in place instead of being removed and created again. An `update` resets `batch_window` and DynamoDB `filters` of a trigger if they are absent in the configuration
 - Syndicate logs now mask AWS credentials, session tokens, JWTs and values of sensitive variables such as `LTI_PARAMETERS_TOKEN`, including the output of `syndicate test`
 - Removed RDS and DocumentDB master passwords from the logs of the `generate meta` commands
 

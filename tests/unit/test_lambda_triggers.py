@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import MagicMock, call, patch
 
+from botocore.exceptions import ClientError
+
 # syndicate.core goes first because of a circular import
 from syndicate.core.resources.lambda_resource import LambdaResource
 from syndicate.connection.lambda_connection import LambdaConnection
@@ -89,6 +91,84 @@ class TestCreateKinesisTrigger(unittest.TestCase):
                     func_name='arn:probe', stream_arn=f'{KINESIS}orders',
                     batch_size=5, start_position='LATEST')
                 conn.update_event_source.assert_not_called()
+
+
+class TestUpdateLambdaTriggers(unittest.TestCase):
+    def _update(self, before, after):
+        """Returns the triggers that are removed and created or updated"""
+        resource = LambdaResource.__new__(LambdaResource)
+        resource.remove_lambda_triggers = MagicMock()
+        resource.create_lambda_triggers = MagicMock()
+        output = {'arn:probe': {'resource_meta': {'event_sources': before}}}
+        with patch('syndicate.core.resources.lambda_resource.'
+                   'load_latest_deploy_output', return_value=(True, output)):
+            resource.update_lambda_triggers('probe', 'arn:probe', 'role',
+                                            after)
+        return (resource.remove_lambda_triggers.call_args.args[2],
+                resource.create_lambda_triggers.call_args.args[3])
+
+    def test_changed_settings_do_not_remove_trigger(self):
+        for trigger_type, (target, _) in TRIGGERS.items():
+            with self.subTest(trigger_type=trigger_type):
+                before = {'resource_type': trigger_type, target: 'orders',
+                          'batch_size': 1, 'batch_window': 5}
+                after = {'resource_type': trigger_type, target: 'orders',
+                         'batch_size': 7}
+                self.assertEqual(self._update([before], [after]),
+                                 ([], [after]))
+
+    def test_trigger_that_cannot_be_updated_is_removed(self):
+        sqs = {'resource_type': 'sqs_trigger', 'target_queue': 'orders'}
+        kinesis = {'resource_type': 'kinesis_trigger',
+                   'target_stream': 'orders', 'starting_position': 'LATEST'}
+        s3 = {'resource_type': 's3_trigger', 'target_bucket': 'orders',
+              's3_events': ['s3:ObjectCreated:*']}
+        for before, after in (
+                (sqs, {**sqs, 'target_queue': 'orders-dlq'}),
+                (sqs, {'resource_type': 'dynamodb_trigger',
+                       'target_table': 'orders'}),
+                (kinesis, {**kinesis, 'starting_position': 'TRIM_HORIZON'}),
+                (s3, {**s3, 's3_events': ['s3:ObjectRemoved:*']})):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self._update([before], [after]),
+                                 ([before], [after]))
+
+    def _prepare(self):
+        resource = LambdaResource.__new__(LambdaResource)
+        for name in ('lambda_conn', 'sqs_conn', 'dynamodb_conn'):
+            setattr(resource, name, MagicMock())
+        resource.region, resource.account_id = 'eu-west-1', '123456789012'
+        resource.lambda_conn.list_event_sources.return_value = [
+            {'UUID': 'uuid'}]
+        return resource
+
+    def test_settings_absent_in_meta_are_reset(self):
+        for trigger_type, reset in (
+                ('sqs_trigger',
+                 {'batch_window': 0, 'function_response_types': []}),
+                ('dynamodb_trigger', {'batch_window': 0, 'filters': []})):
+            with self.subTest(trigger_type=trigger_type):
+                resource = self._prepare()
+                resource.create_lambda_triggers('probe', 'arn:probe', 'role', [{
+                    'resource_type': trigger_type, 'batch_size': 7,
+                    TRIGGERS[trigger_type][0]: 'orders'}])
+                resource.lambda_conn.update_event_source \
+                    .assert_called_once_with(
+                        'uuid', function_name='arn:probe', batch_size=7,
+                        **reset)
+
+    def test_update_is_retried_while_mapping_is_in_use(self):
+        resource = self._prepare()
+        resource.lambda_conn.update_event_source.side_effect = [
+            ClientError({'Error': {'Code': 'ResourceInUseException',
+                                   'Message': 'in use'}},
+                        'UpdateEventSourceMapping'), None]
+        with patch('syndicate.connection.helper.sleep'):
+            resource.create_lambda_triggers('probe', 'arn:probe', 'role', [{
+                'resource_type': 'sqs_trigger', 'batch_size': 7,
+                'target_queue': 'orders'}])
+        self.assertEqual(
+            resource.lambda_conn.update_event_source.call_count, 2)
 
 
 class TestTriggersList(unittest.TestCase):

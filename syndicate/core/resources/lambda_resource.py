@@ -81,6 +81,24 @@ _VOLATILE_CONFIGURATION_FIELDS = {
 }
 
 
+# Fields of an event source mapping that AWS cannot change. A trigger with other
+# changes is updated in place.
+_EVENT_SOURCE_MAPPING_KEYS = {
+    SQS_TRIGGER: ('target_queue',),
+    DYNAMO_DB_TRIGGER: ('target_table',),
+    KINESIS_TRIGGER: ('target_stream', 'starting_position'),
+}
+
+
+def _is_same_trigger(first: dict, second: dict) -> bool:
+    """Whether one trigger can become the other one without being removed"""
+    keys = _EVENT_SOURCE_MAPPING_KEYS.get(first['resource_type'])
+    if not keys:
+        return first == second
+    return all(first.get(key) == second.get(key)
+               for key in ('resource_type', *keys))
+
+
 def _is_event_source(arn: str, service: str, name: str) -> bool:
     """
     Checks that the ARN belongs to the resource with exactly this name.
@@ -958,7 +976,8 @@ class LambdaResource(BaseResource):
             self.lambda_conn.update_event_source(
                 event_source['UUID'], function_name=lambda_arn,
                 batch_size=batch_size,
-                batch_window=batch_window, filters=filters)
+                # Reset the settings that were removed from the configuration
+                batch_window=batch_window or 0, filters=filters or [])
         else:
             self.lambda_conn.add_event_source(
                 lambda_arn, stream, batch_size=batch_size,
@@ -998,7 +1017,8 @@ class LambdaResource(BaseResource):
             self.lambda_conn.update_event_source(
                 event_source['UUID'], function_name=lambda_arn,
                 batch_size=batch_size,
-                batch_window=batch_window,
+                # Reset the setting if it was removed from the configuration
+                batch_window=batch_window or 0,
                 function_response_types=function_response_types)
         else:
             self.lambda_conn.add_event_source(
@@ -1339,9 +1359,10 @@ class LambdaResource(BaseResource):
                     resource_meta.get('event_sources', [])
                 break
 
-        # remove triggers that are absent or changed in new meta
-        to_remove = [event_source for event_source in prev_event_sources_meta
-                     if event_source not in event_sources_meta]
+        # remove triggers that are absent in new meta or cannot be updated
+        to_remove = [prev for prev in prev_event_sources_meta
+                     if not any(_is_same_trigger(prev, new)
+                                for new in event_sources_meta)]
         self.remove_lambda_triggers(name, arn, to_remove)
 
         # create/update triggers
