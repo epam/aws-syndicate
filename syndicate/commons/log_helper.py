@@ -53,10 +53,12 @@ class SecretMaskingFormatter(logging.Formatter):
         record.msg = mask_secrets(record.getMessage())
         record.args = ()
         # Mask diagnostics separately so filename:line:function is preserved.
-        if record.exc_info and not record.exc_text:
-            record.exc_text = self.formatException(record.exc_info)
-        if record.exc_text:
-            record.exc_text = mask_secrets(record.exc_text)
+        # Format the traceback first: it can contain secrets too.
+        exc_text = record.exc_text
+        if record.exc_info and not exc_text:
+            exc_text = self.formatException(record.exc_info)
+        if exc_text:
+            record.exc_text = mask_secrets(exc_text)
         if record.stack_info:
             record.stack_info = mask_secrets(record.stack_info)
         return super().format(record)
