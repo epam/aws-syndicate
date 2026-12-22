@@ -35,8 +35,10 @@ from syndicate.core.constants import (BUILD_META_FILE_NAME,
                                       DEPLOY_RESOURCE_TYPE_PRIORITY,
                                       UPDATE_RESOURCE_TYPE_PRIORITY,
                                       PARTIAL_CLEAN_ACTION, ABORTED_STATUS,
-                                      LAMBDA_TYPE, LAMBDA_LAYER_TYPE)
-from syndicate.core.helper import prettify_json, strip_prefix_suffix
+                                      LAMBDA_TYPE, LAMBDA_LAYER_TYPE,
+                                      PREVIOUS_EVENT_SOURCES)
+from syndicate.core.helper import prettify_json, strip_prefix_suffix, \
+    get_event_sources_history
 from syndicate.core.build.helper import assert_bundle_bucket_exists, \
     construct_deploy_s3_key_path
 
@@ -705,6 +707,8 @@ def update_deployment_resources(
     resources_list.sort(key=cmp_to_key(_compare_update_resources))
 
     success, output = update_resources(resources_list, old_resources)
+    if not success:
+        _keep_previous_event_sources(old_output, output)
 
     _LOG.info('Going to updates tags')
     preprocess_tags(output)
@@ -1064,6 +1068,25 @@ def is_deploy_exist(bundle_name, deploy_name):
     bucket = CONFIG.deploy_target_bucket
     return CONN.s3().get_keys_by_prefix(bucket, key_compound) or \
         CONN.s3().get_keys_by_prefix(bucket, failed_key_compound)
+
+
+def _keep_previous_event_sources(old_output: dict, new_output: dict) -> None:
+    """
+    After a failure the new output contains the requested triggers of a Lambda
+    and not the applied ones. The next update needs the earlier ones too.
+    """
+    for arn, meta in new_output.items():
+        if meta['resource_meta']['resource_type'] != LAMBDA_TYPE:
+            continue
+        history = [
+            trigger
+            for old_arn, old_meta in old_output.items()
+            if old_arn.split(':')[:7] == arn.split(':')[:7]
+            for trigger in get_event_sources_history(old_meta)]
+        if history:
+            meta[PREVIOUS_EVENT_SOURCES] = [
+                each for i, each in enumerate(history)
+                if each not in history[:i]]
 
 
 def _detect_duplicates(output: dict, new_output: dict) -> list:

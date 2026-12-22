@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an issue where the `update` command failed for a Lambda with an existing Kinesis trigger
 - Fixed an issue where changing an SQS trigger of a Lambda made the `update` command fail and left the Lambda without the trigger. Changed SQS, DynamoDB and Kinesis triggers are now updated in place instead of being removed and created again. Settings of a trigger that were removed from the configuration are reset, and settings that were changed only in AWS are kept
 - An `update` no longer enables an SQS, DynamoDB or Kinesis trigger that was disabled in AWS
+- A removal of a Lambda trigger or of its setting that failed is now repeated by the next `update`
 - The `update` command now fails with instructions if an existing Kinesis trigger has another starting position than the configuration
 - Fixed an issue where the `update` command removed other Lambdas and Lambda layers with a similar name from the deploy output, so `clean` left them in AWS, or failed after updating such Lambdas together
 - Syndicate logs now mask AWS credentials, session tokens, JWTs and values of sensitive variables such as `LTI_PARAMETERS_TOKEN`, including the output of `syndicate test`

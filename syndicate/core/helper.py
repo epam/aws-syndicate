@@ -50,7 +50,8 @@ from syndicate.core.constants import (BUILD_META_FILE_NAME,
                                       CUSTOM_AUTHORIZER_KEY, OK_RETURN_CODE,
                                       ABORTED_RETURN_CODE, FAILED_RETURN_CODE,
                                       PROFILER_ACTION, UPDATE_ACTION,
-                                      WARMUP_ACTION, DEFAULT_JSON_INDENT)
+                                      WARMUP_ACTION, DEFAULT_JSON_INDENT,
+                                      PREVIOUS_EVENT_SOURCES)
 from syndicate.core.project_state.project_state import MODIFICATION_LOCK, \
     WARMUP_LOCK, ProjectState
 from syndicate.core.project_state.sync_processor import sync_project_state
@@ -125,6 +126,15 @@ def execute_command_by_path(command, path, shell=True):
         raise ArtifactAssemblingError(msg)
     _LOG.info(f'Running the command "{pretty_command}"\n{result.stdout}'
               f'\n{result.stderr}')
+
+
+def get_event_sources_history(output_entry: dict) -> list:
+    """
+    Triggers of a Lambda that can exist in AWS. After a failed update the
+    output contains the requested triggers, the earlier ones are kept apart.
+    """
+    return [*output_entry.get(PREVIOUS_EVENT_SOURCES, []),
+            *output_entry['resource_meta'].get('event_sources', [])]
 
 
 def build_path(*paths):

@@ -98,6 +98,9 @@ SNS_TRIGGER_REQUIRED_PARAMS = ['target_topic']
 KINESIS_TRIGGER_REQUIRED_PARAMS = ['target_stream', 'batch_size',
                                    'starting_position']
 
+# Key of a Lambda in the deploy output: triggers from before the failed updates
+PREVIOUS_EVENT_SOURCES = 'previous_event_sources'
+
 DEPLOY_RESOURCE_TYPE_PRIORITY = {
     IAM_POLICY: 1,
     IAM_ROLE: 2,

@@ -35,7 +35,7 @@ from syndicate.core.constants import DEFAULT_LOGS_EXPIRATION, \
     SNS_TRIGGER_REQUIRED_PARAMS, KINESIS_TRIGGER_REQUIRED_PARAMS
 from syndicate.core.decorators import threading_lock
 from syndicate.core.helper import unpack_kwargs, is_zip_empty, \
-    deterministic_uuid
+    deterministic_uuid, get_event_sources_history
 from syndicate.core.resources.base_resource import BaseResource
 from syndicate.core.resources.helper import (
     build_description_obj, validate_params, assert_required_params, if_updated)
@@ -97,6 +97,18 @@ def _is_same_trigger(first: dict, second: dict) -> bool:
         return first == second
     return all(first.get(key) == second.get(key)
                for key in ('resource_type', *keys))
+
+
+def _triggers_to_remove(history: list, new: list) -> list:
+    """
+    Triggers that are absent in the new ones, each only once. A repeated
+    removal could delete one more mapping of the same source.
+    """
+    result = []
+    for prev in history:
+        if not any(_is_same_trigger(prev, each) for each in [*new, *result]):
+            result.append(prev)
+    return result
 
 
 # Optional trigger settings and the values that turn them off
@@ -1303,28 +1315,33 @@ class LambdaResource(BaseResource):
             service='sqs', event_source_name=target_queue)
 
     @retry()
-    def _remove_dynamodb_trigger(self, lambda_name, lambda_arn, trigger_meta):
+    def _remove_dynamodb_trigger(self, lambda_name, lambda_arn, trigger_meta,
+                                 is_update=False):
         validate_params(lambda_name, trigger_meta,
                         DYNAMODB_TRIGGER_REQUIRED_PARAMS)
 
         target_table = trigger_meta['target_table']
         self._remove_event_source(
             lambda_name=lambda_name, lambda_arn=lambda_arn,
-            service='dynamodb', event_source_name=target_table)
+            service='dynamodb', event_source_name=target_table,
+            is_update=is_update)
 
     @retry()
     def _remove_kinesis_stream_trigger(self, lambda_name, lambda_arn,
-                                       trigger_meta):
+                                       trigger_meta, is_update=False):
         validate_params(lambda_name, trigger_meta,
                         KINESIS_TRIGGER_REQUIRED_PARAMS)
 
         target_stream = trigger_meta['target_stream']
         self._remove_event_source(
             lambda_name=lambda_name, lambda_arn=lambda_arn,
-            service='kinesis', event_source_name=target_stream)
+            service='kinesis', event_source_name=target_stream,
+            start_position=trigger_meta['starting_position']
+            if is_update else None)
 
     def _remove_event_source(self, lambda_name, lambda_arn, service,
-                             event_source_name):
+                             event_source_name, is_update=False,
+                             start_position=None):
         """ Remove event source from lambda triggers.
         SQS, DynamoDB, Kinezis, Kafka and MQ resources are considered
         as event sources according to AWS """
@@ -1334,14 +1351,38 @@ class LambdaResource(BaseResource):
                  if source.get('State') != 'Deleting' and _is_event_source(
                     source.get('EventSourceArn', ''), service, self.region,
                     self.account_id, event_source_name)]
+        if start_position:
+            # The position cannot be changed, so a mapping with another one is
+            # not of this trigger, or it is already replaced
+            matched = [source for source in found if source.get(
+                'StartingPosition', start_position) == start_position]
+            if found and not matched:
+                _LOG.info(f'The event source {event_source_name} of lambda '
+                          f'{lambda_name} has another starting position, it '
+                          f'is not removed')
+                return
+            found = matched
         if len(found) > 1 and service == 'dynamodb':
             # A recreated table or stream has a new ARN, old mappings can remain
             try:
                 current = self.dynamodb_conn.get_table_stream_arn(
                     event_source_name)
-            except ClientError:  # the table is already deleted
-                current = None
-            found.sort(key=lambda source: source['EventSourceArn'] != current)
+            except ClientError as e:
+                if e.response['Error']['Code'] != 'ResourceNotFoundException':
+                    raise
+                # The table is already deleted, one of the mappings is removed
+            else:
+                matched = [source for source in found
+                           if source['EventSourceArn'] == current]
+                if is_update and not matched:
+                    uuids = ', '.join(source['UUID'] for source in found)
+                    USER_LOG.warning(
+                        f'Could not remove event source {event_source_name} '
+                        f'from lambda {lambda_name}: none of its mappings is '
+                        f'for the current stream of the table. Check and '
+                        f'delete them manually: {uuids}')
+                    return
+                found = matched or found
         if found:
             try:
                 self.lambda_conn.remove_event_source(uuid=found[0]['UUID'])
@@ -1371,59 +1412,56 @@ class LambdaResource(BaseResource):
             func(self, name, arn, role_name, event_source)
 
     def update_lambda_triggers(self, name, arn, role_name, event_sources_meta):
-        is_succeeded, latest_output = load_latest_deploy_output(
-            failsafe=True)
+        _, latest_output = load_latest_deploy_output(failsafe=True)
         latest_output = latest_output or {}
 
-        prev_event_sources_meta = []
+        history = []
         for resource in latest_output:
             # The output can contain a version that is absent in the ARN
             if resource == arn or resource.startswith(f'{arn}:'):
-                resource_meta = latest_output[resource]['resource_meta']
-                prev_event_sources_meta = \
-                    resource_meta.get('event_sources', [])
+                history = get_event_sources_history(latest_output[resource])
                 break
 
         # remove triggers that are absent in new meta or cannot be updated
-        to_remove = [prev for prev in prev_event_sources_meta
-                     if not any(_is_same_trigger(prev, new)
-                                for new in event_sources_meta)]
-        self.remove_lambda_triggers(name, arn, to_remove)
+        self.remove_lambda_triggers(
+            name, arn, _triggers_to_remove(history, event_sources_meta),
+            is_update=True)
 
         # create/update triggers
         self.create_lambda_triggers(
             name, arn, role_name,
-            [self._turn_off_removed_settings(
-                new, prev_event_sources_meta,
-                is_history_reliable=is_succeeded is not False)
+            [self._turn_off_removed_settings(new, history)
              for new in event_sources_meta])
 
-    def _turn_off_removed_settings(self, trigger_meta, prev_triggers_meta,
-                                   is_history_reliable=True):
+    def _turn_off_removed_settings(self, trigger_meta, history):
         """
         Adds explicit "off" values for the settings that were removed from the
         configuration. Settings that were never there are not touched, because
         they could be changed manually.
-
-        The output of a failed deployment contains the requested configuration
-        and not the applied one. All absent settings are turned off after it.
         """
-        prev = next((each for each in prev_triggers_meta
-                     if _is_same_trigger(each, trigger_meta)), {})
-        # A window can be set implicitly for a large batch
-        _, batch_window = self._resolve_batch_size_batch_window(prev)
-        prev = {**prev, 'batch_window': batch_window}
+        previous = []
+        for prev in history:
+            if _is_same_trigger(prev, trigger_meta):
+                # A window can be set implicitly for a large batch
+                _, batch_window = self._resolve_batch_size_batch_window(prev)
+                previous.append({**prev, 'batch_window': batch_window})
         removed = {key: value for key, value in _TRIGGER_SETTINGS_OFF.items()
-                   if (prev.get(key) or not is_history_reliable)
-                   and trigger_meta.get(key) is None}
+                   if trigger_meta.get(key) is None
+                   and any(prev.get(key) for prev in previous)}
         return {**trigger_meta, **removed}
 
     def remove_lambda_triggers(self, lambda_name, lambda_arn,
-                               event_sources_meta):
+                               event_sources_meta, is_update=False):
+        """
+        With is_update only a mapping that surely belongs to the trigger is
+        removed, others can be needed by the new configuration or made manually
+        """
         for event_source in event_sources_meta:
             resource_type = event_source['resource_type']
             func = self.REMOVE_TRIGGER[resource_type]
-            func(self, lambda_name, lambda_arn, event_source)
+            kwargs = {'is_update': is_update} if resource_type in (
+                DYNAMO_DB_TRIGGER, KINESIS_TRIGGER) else {}
+            func(self, lambda_name, lambda_arn, event_source, **kwargs)
 
     def remove_lambdas(self, args):
         return self.create_pool(self._remove_lambda, args)
@@ -1435,7 +1473,8 @@ class LambdaResource(BaseResource):
         original_arn = arn
         arn = arn.replace(':$LATEST', '')
         lambda_name = config['resource_name']
-        event_sources_meta = config['resource_meta'].get('event_sources', [])
+        event_sources_meta = _triggers_to_remove(
+            get_event_sources_history(config), [])
         try:
             self.lambda_conn.delete_lambda(lambda_name,
                                            log_not_found_error=False)
