@@ -35,23 +35,62 @@ KNOWN_SENSITIVE_ENV_VARS = (
 # variables with a sensitive name.
 _MIN_KNOWN_ENV_VALUE_LENGTH = 4
 _MIN_ENV_VALUE_LENGTH = 8
+# Fake credentials used with moto and LocalStack. They are not secret, and
+# masking such words everywhere makes test results unreadable.
+_PLACEHOLDER_ENV_VALUES = (
+    'test', 'testing', 'dummy', 'fake', 'mock', 'example', 'localstack',
+    'none', 'null',
+)
 
 # Names of variables and fields whose values are secret, for example
 # LTI_PARAMETERS_TOKEN, AWS_SECRET_ACCESS_KEY, SessionToken, db_password,
 # X-Amz-Security-Token, Authorization
-_SENSITIVE_NAME_RE = re.compile(
-    r'SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE[_\-]?KEY|API[_\-]?KEY'
-    r'|ACCESS[_\-]?KEY|CREDENTIAL|SIGNATURE|AUTHORIZATION',
-    re.IGNORECASE,
+_SENSITIVE_NAME_PARTS = (
+    'secret', 'password', 'passwd', 'token', 'credential', 'signature',
+    'authorization',
+    'privatekey', 'private_key', 'private-key',
+    'apikey', 'api_key', 'api-key',
+    'accesskey', 'access_key', 'access-key',
 )
 # Variables that hold a location of a secret, not the secret itself
-_NOT_SECRET_NAME_RE = re.compile(r'(?:_FILE|_PATH|_DIR)$', re.IGNORECASE)
+_NOT_SECRET_NAME_SUFFIXES = ('_file', '_path', '_dir')
 
 # A name followed by a separator on the same line: NAME=, NAME:, 'NAME':,
-# "NAME"=, \"NAME\":. The lookbehind makes the scan start only at the
-# beginning of a name, which keeps it linear.
+# "NAME"=, \"NAME\":, ['NAME'] =, NAME: str =. A double colon is not a
+# separator: it is a part of a pytest test ID. The lookbehind makes the scan
+# start only at the beginning of a name, which keeps it linear.
 _KEY_RE = re.compile(
-    r'(?<![\w.\-])(?P<key>[\w.\-]+)(?P<quote>\\?[\'"])?[ \t]*(?:==|[:=])[ \t]*'
+    r'(?<![\w.\-])(?P<key>[\w.\-]+)'
+    r'(?:(?P<quote>\\?[\'"])(?P<subscript>[ \t]*\])?'
+    # Only known types: in "password: some words = x" the value is not "x"
+    r'|[ \t]*:[ \t]*(?:typing\.)?(?:str|bytes|dict|list|Any|Dict|List|Optional)'
+    r'(?:\[[\w., \[\]]{1,60}\])?(?:[ \t]*\|[ \t]*None)?[ \t]*(?==(?!=)))?'
+    r'[ \t]*(?:==|=|:(?!:))[ \t]*'
+)
+# A location in a source file, such as tests/test_token.py:12
+_SOURCE_FILE_SUFFIXES = ('.py', '.java', '.js', '.ts', '.cs')
+
+# What precedes the value in ('NAME', 'value'), such as an item of
+# os.environ.items() or arguments of os.environ.setdefault()
+_TUPLE_RE = re.compile(
+    r'\(\s*(?P<q>\\?[\'"])(?P<key>[\w.\-]+)(?P=q)\s*,\s*'
+)
+# What precedes the value in {"name": "NAME", "value": "value"}
+_NAME_VALUE_RE = re.compile(
+    r'(?P<q>\\*[\'"])(?:Parameter)?(?:name|key)(?P=q)\s*:\s*'
+    r'(?P=q)(?P<key>[\w.\-]+)(?P=q)\s*,(?:\s|\\+[nrt])*'
+    r'(?P=q)(?:Parameter)?value(?P=q)\s*:\s*',
+    re.IGNORECASE,
+)
+
+# A PEM private key, with real or escaped line breaks. Without the END line,
+# as in truncated output, only the lines that look like base64 are masked.
+_PEM_BEGIN = r'-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----'
+_PRIVATE_KEY_RE = re.compile(
+    _PEM_BEGIN +
+    r'(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?'
+    r'-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----'
+    r'|(?:(?:\s|\\+[nr])+[A-Za-z0-9+/=]{16,})*)'
 )
 _CONTAINER_START_RE = re.compile(r'\s*(?=[{\[])')
 _FIELD_SEPARATOR_RE = re.compile(r'\s*:')
@@ -117,8 +156,23 @@ _MAX_JWT_HEADER_LENGTH = 4096
 
 
 def _is_sensitive_name(name: str) -> bool:
-    return bool(_SENSITIVE_NAME_RE.search(name)) and \
-        not _NOT_SECRET_NAME_RE.search(name)
+    name = name.lower()
+    return any(part in name for part in _SENSITIVE_NAME_PARTS) and \
+        not name.endswith(_NOT_SECRET_NAME_SUFFIXES)
+
+
+def _escaped_variants(value: str) -> set:
+    """The value as it appears in plain text, a Python repr and JSON"""
+    variants = {value, value.replace('\r\n', '\n')}
+    for variant in tuple(variants):
+        encoded = json.dumps(variant)
+        variants.update((
+            repr(variant)[1:-1],
+            encoded[1:-1],
+            json.dumps(variant, ensure_ascii=False)[1:-1],
+            json.dumps(encoded)[3:-3],  # twice-encoded JSON
+        ))
+    return variants
 
 
 def _sensitive_env_values() -> list:
@@ -131,9 +185,20 @@ def _sensitive_env_values() -> list:
             min_length = _MIN_ENV_VALUE_LENGTH
         else:
             continue
-        if len(value) >= min_length:
-            values.add(value)
+        if len(value) >= min_length and \
+                value.lower() not in _PLACEHOLDER_ENV_VALUES:
+            values.update(_escaped_variants(value))
     return sorted(values, key=len, reverse=True)
+
+
+def _mask_env_values(text: str) -> str:
+    for value in _sensitive_env_values():
+        if len(value) >= _MIN_ENV_VALUE_LENGTH:
+            text = text.replace(value, MASK)
+        else:
+            # a short value can be a part of an ordinary word
+            text = re.sub(rf'(?<!\w){re.escape(value)}(?!\w)', MASK, text)
+    return text
 
 
 def _is_line_start(text: str, search_start: int, key_start: int) -> bool:
@@ -232,6 +297,34 @@ def _mask_container(text: str, start: int, quote: str) -> tuple[str, int]:
     return opaque, len(text) if end == -1 else end
 
 
+def _is_not_assignment(text: str, match: re.Match) -> bool:
+    """Whether a match of a name and a separator is not a name with a value"""
+    if match.group('subscript') is not None:
+        # ['NAME'] is a subscript, ['a', 'NAME'] is a list
+        bracket = match.start('key') - len(match.group('quote')) - 1
+        return bracket < 0 or text[bracket] != '['
+    return (match.group('quote') is None
+            and match.group(0).rstrip().endswith(':')
+            and match.group('key').lower().endswith(_SOURCE_FILE_SUFFIXES))
+
+
+def _mask_named_values(text: str, prefix_re: re.Pattern) -> str:
+    """Masks quoted values that follow a prefix with a sensitive name"""
+    parts = []
+    pos = 0
+    while match := prefix_re.search(text, pos):
+        end = match.end()
+        parts.append(text[pos:end])
+        pos = end
+        if _is_sensitive_name(match.group('key')):
+            masked = _mask_quoted_value(text, end)
+            if masked:
+                parts.append(masked[0])
+                pos = masked[1]
+    parts.append(text[pos:])
+    return ''.join(parts)
+
+
 def _mask_pairs(text: str) -> str:
     """Masks the values of NAME=value pairs whose name is sensitive"""
     parts = []
@@ -244,7 +337,8 @@ def _mask_pairs(text: str) -> str:
         value_start = key_match.end()
         parts.append(text[pos:value_start])
         pos = value_start
-        if not _is_sensitive_name(key_match.group('key')):
+        if not _is_sensitive_name(key_match.group('key')) or \
+                _is_not_assignment(text, key_match):
             # the value is scanned too: it can hold a pair, as a URL does
             continue
         masked = _mask_quoted_value(text, value_start)
@@ -303,10 +397,13 @@ def mask_secrets(text: str) -> str:
     text with a mask."""
     if not text:
         return text
-    for value in _sensitive_env_values():
-        text = text.replace(value, MASK)
+    text = _mask_env_values(text)
+    # before the pairs: NAME=value is masked only to the end of the line
+    text = _PRIVATE_KEY_RE.sub(MASK, text)
     text = _STS_ELEMENT_RE.sub(r'<\g<tag>>' + MASK + r'</\g<tag>>', text)
     text = _mask_pairs(text)
+    text = _mask_named_values(text, _TUPLE_RE)
+    text = _mask_named_values(text, _NAME_VALUE_RE)
     text = _JWT_CANDIDATE_RE.sub(_mask_jwt, text)
     for pattern, replacement in _STANDALONE_PATTERNS:
         text = pattern.sub(replacement, text)

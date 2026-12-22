@@ -264,8 +264,104 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                 "commit 2fd4e1c67a2d28fced849ee1bb76e7391b93eb12 at 12:30:00")
         self.assertEqual(mask_secrets(text), text)
 
+    def test_source_code_assignments(self):
+        for text in ("os.environ['DB_PASSWORD'] = '{}'",
+                     'headers["Authorization"] = "{}"',
+                     "assert event['token'] == '{}'",
+                     "token: str = '{}'",
+                     "def f(token: Optional[str] = '{}', user='bob'):",
+                     "token: str | None = '{}'",
+                     "[('PATH', '/bin'), ('DB_PASSWORD', '{}'), ('A', 'b')]",
+                     "os.environ.setdefault('DB_PASSWORD', '{}')"):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text.format('child-secret')),
+                                 text.format(MASK))
+
+    def test_annotation_like_text_does_not_expose_value(self):
+        self.assertNotIn('child-', mask_secrets('password: child-secret = x'))
+
+    def test_list_with_sensitive_name_is_not_a_subscript(self):
+        text = "assert ['user', 'token'] == ['user', 'id']"
+        self.assertEqual(mask_secrets(text), text)
+
+    def test_name_value_objects(self):
+        for name, value in (('name', 'value'), ('Name', 'Value'),
+                            ('ParameterKey', 'ParameterValue')):
+            data = [{name: 'DB_PASSWORD', value: 'child-secret'},
+                    {name: 'APP', value: 'demo'}]
+            expected = [{name: 'DB_PASSWORD', value: MASK}, data[1]]
+            with self.subTest(name=name):
+                self.assertEqual(mask_secrets(repr(data)), repr(expected))
+                for indent in (None, 2):
+                    text = json.dumps(data, indent=indent)
+                    self.assertEqual(json.loads(mask_secrets(text)), expected)
+                    self.assertEqual(
+                        json.loads(json.loads(mask_secrets(json.dumps(text)))),
+                        expected)
+
+    def test_test_ids_and_source_locations_are_unchanged(self):
+        text = ('tests/test_token.py::test_expired PASSED [ 50%]\n'
+                'tests/test_a.py::TestToken::test_expired FAILED\n'
+                'tests/test_token.py:12: AssertionError\n'
+                'tests/test_token.py: 2 warnings\n'
+                'FAILED tests/test_token.py::test_expired - KeyError')
+        self.assertEqual(mask_secrets(text), text)
+
 
 class TestStandaloneMasking(MaskSecretsTestBase):
+
+    def test_private_keys(self):
+        for kind in ('', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '):
+            pem = (f'-----BEGIN {kind}PRIVATE KEY-----\n'
+                   'MIIEchildbody1\nMIIEchildbody2\n'
+                   f'-----END {kind}PRIVATE KEY-----')
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    mask_secrets(f'DB_PRIVATE_KEY={pem}\nHOME=/root'),
+                    f'DB_PRIVATE_KEY={MASK}\nHOME=/root')
+                self.assertEqual(mask_secrets(f'pem {pem} end'),
+                                 f'pem {MASK} end')
+                self.assertEqual(mask_secrets(repr({'pem': pem})),
+                                 repr({'pem': MASK}))
+
+    def test_truncated_private_key(self):
+        text = ('-----BEGIN PRIVATE KEY-----\n' + 'childbody' * 7 +
+                '\ntest_2 ... FAILED')
+        self.assertEqual(mask_secrets(text), f'{MASK}\ntest_2 ... FAILED')
+
+    def test_public_certificate_is_unchanged(self):
+        text = '-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----'
+        self.assertEqual(mask_secrets(text), text)
+
+    def test_placeholder_credentials_do_not_mask_text(self):
+        text = 'test_handler (tests.test_hello.T) ... ok\ntesting 1 test'
+        for value in ('test', 'testing'):
+            os.environ.update(AWS_ACCESS_KEY_ID=value,
+                              AWS_SECRET_ACCESS_KEY=value)
+            with self.subTest(value=value):
+                self.assertEqual(mask_secrets(text), text)
+
+    def test_short_env_value_is_masked_only_as_a_word(self):
+        os.environ['LTI_PARAMETERS_TOKEN'] = 'hand'
+        self.assertEqual(mask_secrets('handler hand (hand)'),
+                         f'handler {MASK} ({MASK})')
+
+    def test_escaped_env_values(self):
+        for secret in ('pa\\ss"wo\'rd1', 'line-one\nline-two',
+                       'line-one\r\nline-two', 'p\u00e4ssw\u00f6rd1'):
+            os.environ['DB_PASSWORD'] = secret
+            data = {'x': secret}
+            encoded = json.dumps(data)
+            with self.subTest(secret=secret):
+                self.assertEqual(mask_secrets(f'v {secret} end'),
+                                 f'v {MASK} end')
+                self.assertEqual(mask_secrets(repr(data)).replace('"', "'"),
+                                 repr({'x': MASK}))
+                self.assertEqual(json.loads(mask_secrets(encoded)),
+                                 {'x': MASK})
+                self.assertEqual(
+                    json.loads(json.loads(mask_secrets(json.dumps(encoded)))),
+                    {'x': MASK})
 
     def test_standalone_patterns(self):
         text = (f'key {ACCESS_KEY_ID} token {SESSION_TOKEN} '
@@ -369,6 +465,13 @@ class TestPerformance(MaskSecretsTestBase):
                 lambda n: 'PASSWORD=\\"' + 'a' * n,
             'escaped quotes': lambda n: 'TOKEN=\\"' * (n // 9),
             'jwt candidates': lambda n: 'eyJ' + 'a' * n + '.b.c',
+            'private key headers':
+                lambda n: '-----BEGIN PRIVATE KEY-----\n' * (n // 28),
+            'unterminated private key': lambda n:
+                '-----BEGIN PRIVATE KEY-----\n' + ('a' * 64 + '\n') * (n // 65),
+            'tuples': lambda n: "('TOKEN', " * (n // 10),
+            'name objects': lambda n: '"name": "TOKEN", ' * (n // 17),
+            'annotations': lambda n: 'token: str[a' * (n // 12),
             'dotted parts': lambda n: 'abcdefghijklmnop.' * (n // 17),
         }
         for name, make_text in inputs.items():
