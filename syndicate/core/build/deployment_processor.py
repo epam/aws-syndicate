@@ -1070,13 +1070,13 @@ def _detect_duplicates(output: dict, new_output: dict) -> list:
     duplicates = []
     for arn, meta in new_output.items():
         res_type = meta['resource_meta']['resource_type']
-        res_name = meta['resource_name']
         if res_type in [LAMBDA_TYPE, LAMBDA_LAYER_TYPE]:
-            base_arn = arn[:arn.index(res_name) + len(res_name)]
+            # arn:aws:lambda:<region>:<account>:function|layer:<name>[:<version>]
+            base_arn = arn.split(':')[:7]
             duplicates.extend(
                 [
                     k for k in output.keys()
-                    if k != arn and k.startswith(base_arn)
+                    if k != arn and k.split(':')[:7] == base_arn
                 ]
             )
     if duplicates:
