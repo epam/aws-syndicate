@@ -185,8 +185,107 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                          {'b': f'TOKEN={MASK}', 'ok': True})
 
     def test_assertion_comparison(self):
-        self.assertEqual(mask_secrets("E   assert api_token == 'child-secret'"),
-                         f"E   assert api_token == '{MASK}'")
+        for op in ('==', '!='):
+            with self.subTest(op=op):
+                self.assertEqual(
+                    mask_secrets(f"E   assert api_token {op} 'child-secret'"),
+                    f"E   assert api_token {op} '{MASK}'")
+
+    def test_pytest_diff_and_failure_summary(self):
+        for prefix in ('E         ', '  '):
+            text = (f"{prefix}    'token': [\n"
+                    f"{prefix}-       'child-old',\n"
+                    f"{prefix}+       'child-new',\n"
+                    f"{prefix}    ],\n"
+                    f"{prefix}    'user': 'bob',\n"
+                    "FAILED test_other")
+            with self.subTest(prefix=prefix):
+                masked = mask_secrets(text)
+                self.assertNotIn('child-', masked)
+                self.assertIn("'user': 'bob'", masked)
+                self.assertIn('FAILED test_other', masked)
+        self.assertNotIn('child-', mask_secrets(
+            "E    {'token': ['child-one',\nE       'child-two']}"))
+
+    def test_pytest_repeats_sensitive_operands_without_the_name(self):
+        error = "AssertionError: assert 'child-actual' == 'child-expected'"
+        text = (
+            ">       assert api_token == 'child-expected'\n"
+            f"E       {error}\nE         \n"
+            "E         - child-expected\nE         + child-actual\n\n"
+            ">       assert score == 42\nE       assert 21 == 42\n\n"
+            f"FAILED test.py::test_auth - {error}\n"
+            "  - child-expected\n  + child-actual\n"
+            "FAILED test.py::test_score - assert 21 == 42\n2 failed")
+        for report in (text, text.replace(f' - {error}', f' - {error[:37]}...')):
+            masked = mask_secrets(report)
+            self.assertNotIn('child-', masked)
+            self.assertIn('FAILED test.py::test_auth', masked)
+            self.assertIn('E       assert 21 == 42', masked)
+            self.assertIn('FAILED test.py::test_score - assert 21 == 42', masked)
+            self.assertTrue(masked.endswith('2 failed'))
+
+    def test_multiline_pytest_assertion(self):
+        sources = (">       assert api_token == (\n            'child-b')\n",
+                   ">       assert (api_token ==\n            'child-b')\n",
+                   ">       assert (\n            api_token == 'child-b')\n")
+        for source in sources:
+            text = (source + "E       AssertionError: assert 'child-a' == "
+                    "'child-b'\nE         - child-b\nE         + child-a\n\n"
+                    "test_auth.py:15: AssertionError\n"
+                    "FAILED test_auth.py::test_a - AssertionError: assert 'ch...")
+            with self.subTest(source=source):
+                masked = mask_secrets(text)
+                self.assertNotIn('child-', masked)
+                self.assertNotIn("'ch...", masked)
+                self.assertIn('test_auth.py:15: AssertionError', masked)
+                self.assertIn('FAILED test_auth.py::test_a', masked)
+
+    def test_truncated_summaries_of_other_tests_are_unchanged(self):
+        other = "FAILED t.py::b - AssertionError: assert {'statusCode'..."
+        text = (">       assert api_token == 'child-b'\n"
+                "E       AssertionError: assert 'child-a' == 'child-b'\n\n"
+                "FAILED t.py::a - AssertionError: assert 'child-a...\n" + other)
+        masked = mask_secrets(text)
+        self.assertNotIn('child-', masked)
+        self.assertTrue(masked.endswith(other))
+
+    def test_comparisons_without_secrets_are_unchanged(self):
+        for text in ("AssertionError: 'Missing token' != 'Invalid token'",
+                     "assert 'Missing token' == 'Invalid token'",
+                     'if token != None: raise ValueError',
+                     'if token == None: raise ValueError'):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), text)
+
+    def test_empty_values_are_unchanged(self):
+        for text in ("{'token': '', 'password': 'None'}", "token=b'' next",
+                     "os.environ.setdefault('TOKEN', '')"):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), text)
+
+    def test_assignment_inside_string_keeps_sibling_fields(self):
+        for end in ('', ' ', '  '):
+            for quote in ("'", '"'):
+                message = f'password={quote}child-secret{quote}{end}'
+                data = {'message': message, 'b': 1, 'c': 'z'}
+                expected = {**data, 'message':
+                            message.replace('child-secret', MASK)}
+                with self.subTest(message=message):
+                    self.assertEqual(
+                        json.loads(mask_secrets(json.dumps(data))), expected)
+                    self.assertEqual(mask_secrets(repr(data)), repr(expected))
+
+    def test_tuple_under_sensitive_key(self):
+        data = {'TOKEN': ('child-one', 'child-two'), 'ok': True}
+        expected = {'TOKEN': (MASK, MASK), 'ok': True}
+        self.assertEqual(mask_secrets(repr(data)), repr(expected))
+
+    def test_colored_assignment_in_subprocess_output(self):
+        text = 'TOKEN=\x1b[32mchild-\x1b[0msecret\nTests passed.'
+        self.assertEqual(mask_secrets(text), f'TOKEN={MASK}\nTests passed.')
+        clean = '\x1b[32mTests passed.\x1b[0m'
+        self.assertEqual(mask_secrets(clean), clean)
 
     def test_quoted_values_with_special_characters(self):
         cases = {
@@ -256,6 +355,14 @@ class TestKeyValueMasking(MaskSecretsTestBase):
         self.assertNotIn('abcdef0123', masked)
         self.assertIn('X-Amz-Expires=60', masked)
 
+    def test_presigned_url_inside_json_and_repr(self):
+        url = 'https://example.org/k?X-Amz-Signature=child-signature'
+        data = {'url': url, 'ok': True}
+        expected = {'url': url.replace('child-signature', MASK), 'ok': True}
+        for encode in (json.dumps, repr, lambda x: json.dumps(json.dumps(x)),
+                       lambda x: json.dumps(x, separators=(',', ':'))):
+            self.assertEqual(mask_secrets(encode(data)), encode(expected))
+
     def test_text_without_secrets_is_unchanged(self):
         text = ("test_handler (test_hello.TestHello) ... ok\n"
                 "Resolving aws_secret_access_key from config\n"
@@ -277,6 +384,15 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                 self.assertEqual(mask_secrets(text.format('child-secret')),
                                  text.format(MASK))
 
+    def test_source_code_continuation_literals(self):
+        for value in ("b'child one two'", "r'child-one' 'child-two'",
+                      "'child-one' + 'child-two'", '"child-one" "child-two"'):
+            with self.subTest(value=value):
+                masked = mask_secrets(f"set_value(password={value}, user='bob')")
+                self.assertNotIn('child', masked)
+                self.assertIn(MASK, masked)
+                self.assertIn("user='bob'", masked)
+
     def test_annotation_like_text_does_not_expose_value(self):
         self.assertNotIn('child-', mask_secrets('password: child-secret = x'))
 
@@ -295,8 +411,7 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                     'child-', mask_secrets(f"assert {name} == ['child-one']"))
 
     def test_exception_messages_are_unchanged(self):
-        for text in ('botocore.exceptions.NoCredentialsError: '
-                     'Unable to locate credentials',
+        for text in ('botocore.exceptions.NoCredentialsError: Unable to locate credentials',
                      'ExpiredTokenException: The security token is expired'):
             with self.subTest(text=text):
                 self.assertEqual(mask_secrets(text), text)
@@ -307,7 +422,7 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                          f'InvalidTokenError: {MASK}')
 
     def test_ssm_parameters(self):
-        for name in ('db_password', '/app/dev/db_password'):
+        for name in ('db_password', '/app/dev/db_password', '/app/db/master'):
             data = {'Parameter': {'Name': name, 'Type': 'SecureString',
                                   'Value': 'child-secret', 'Version': 1}}
             expected = {'Parameter': {**data['Parameter'], 'Value': MASK}}
@@ -320,6 +435,34 @@ class TestKeyValueMasking(MaskSecretsTestBase):
                     expected)
         data = {'Name': '/app/region', 'Type': 'String', 'Value': 'eu-west-1'}
         self.assertEqual(mask_secrets(repr(data)), repr(data))
+
+    def test_ssm_history_and_reordered_fields(self):
+        public = {'Name': '/app/region', 'Type': 'String', 'Value': 'eu-west-1'}
+        secure = {'Name': '/app/master', 'Type': 'SecureString',
+                  'KeyId': 'alias/ssm', 'Description': 'Build {id}',
+                  'Metadata': public, 'Value': 'child-secret', 'Version': 2}
+        for item in (secure, dict(reversed(secure.items()))):
+            data = {'Parameters': [public, item, public]}
+            expected = {'Parameters': [public, {**item, 'Value': MASK}, public]}
+            self.assertEqual(mask_secrets(repr(data)), repr(expected))
+            self.assertEqual(json.loads(mask_secrets(json.dumps(data))), expected)
+
+    def test_name_and_value_of_different_records_are_unchanged(self):
+        for text in ("name='auth_token'\nother\nvalue='hello'",
+                     "    name = 'auth_token'\n    value = 'hello'",
+                     "E    {...\nE\n\nt.py:1: Error\n  name='auth_token'\n"
+                     "\n  value='hello'",
+                     "see (docs\nname='auth_token'\ntest_b\n  value='hello'"):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), text)
+        text = '"name": "DB_PASSWORD", "value": "child-secret"'
+        self.assertNotIn('child-', mask_secrets(text))
+
+    def test_ssm_keyword_arguments_in_traceback(self):
+        call = ("client.put_parameter(Name='/app/db', Value='child-ssm', "
+                "Type='SecureString')\n"
+                "dict(Name='region', Value='eu-west-1')")
+        self.assertEqual(mask_secrets(call), call.replace('child-ssm', MASK))
 
     def test_name_value_objects(self):
         for name, value in (('name', 'value'), ('Name', 'Value'),
@@ -364,6 +507,9 @@ class TestStandaloneMasking(MaskSecretsTestBase):
     def test_truncated_private_key(self):
         text = ('-----BEGIN PRIVATE KEY-----\n' + 'childbody' * 7 +
                 '\ntest_2 ... FAILED')
+        self.assertEqual(mask_secrets(text), f'{MASK}\ntest_2 ... FAILED')
+        text = ('-----BEGIN PRIVATE KEY-----\n' + 'a' * 64 +
+                '\nZHVtbXk=\ntest_2 ... FAILED')
         self.assertEqual(mask_secrets(text), f'{MASK}\ntest_2 ... FAILED')
 
     def test_public_certificate_is_unchanged(self):
@@ -515,6 +661,11 @@ class TestPerformance(MaskSecretsTestBase):
             'backslashes': lambda n: '\\' * n,
             'private key and backslashes':
                 lambda n: '-----BEGIN PRIVATE KEY-----' + '\\' * n,
+            'pytest assertions': lambda n: "".join(
+                f"> assert token == 'a'\nE x{i}\n" for i in range(n // 60)
+            ) + "".join(f'FAILED t - x{i}...\n' for i in range(n // 60)),
+            'parameter lines': lambda n: "name='token'\n" * (n // 13),
+            'joined literals': lambda n: 'token=' + "'a' " * (n // 4),
             'tuples': lambda n: "('TOKEN', " * (n // 10),
             'name objects': lambda n: '"name": "TOKEN", ' * (n // 17),
             'annotations': lambda n: 'token: str[a' * (n // 12),
