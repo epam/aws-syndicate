@@ -959,8 +959,12 @@ class LambdaResource(BaseResource):
             return self.lambda_conn.get_function(name)
 
     def _create_or_update_event_source(self, lambda_arn, source_arn,
-                                       start_position=None, **settings):
-        """Settings with the value None are not changed in an existing mapping"""
+                                       start_position=None,
+                                       check_position=False, **settings):
+        """
+        Settings with the value None are not changed in an existing mapping.
+        A disabled mapping stays disabled.
+        """
         # A mapping that is being deleted cannot be updated. A new one can be
         # created only after the deletion, the creation is retried until then.
         event_source = next(
@@ -971,6 +975,14 @@ class LambdaResource(BaseResource):
             _LOG.info(f'Lambda event source mapping for source arn '
                       f'{source_arn} and lambda arn {lambda_arn} was found. '
                       f'Updating it')
+            position = event_source.get('StartingPosition')
+            if check_position and position and position != start_position:
+                raise ResourceProcessingError(
+                    f"The trigger of '{lambda_arn}' for '{source_arn}' already "
+                    f"exists with the starting position '{position}' instead "
+                    f"of '{start_position}'. AWS cannot change it. Delete the "
+                    f"event source mapping '{event_source['UUID']}' to create "
+                    f"it again, or set '{position}' in the configuration")
             try:
                 self.lambda_conn.update_event_source(
                     event_source['UUID'], function_name=lambda_arn, **settings)
@@ -1193,7 +1205,7 @@ class LambdaResource(BaseResource):
         self._create_or_update_event_source(
             lambda_arn, stream_arn,
             start_position=trigger_meta['starting_position'],
-            batch_size=trigger_meta['batch_size'])
+            check_position=True, batch_size=trigger_meta['batch_size'])
         _LOG.info('Lambda %s subscribed to kinesis stream %s', lambda_name,
                   stream_name)
 
@@ -1316,17 +1328,26 @@ class LambdaResource(BaseResource):
         """ Remove event source from lambda triggers.
         SQS, DynamoDB, Kinezis, Kafka and MQ resources are considered
         as event sources according to AWS """
-        uuid = None
-        event_sources = self.lambda_conn.triggers_list(lambda_name=lambda_arn)
-        for event_source in event_sources:
-            # Self-managed Kafka mappings have no EventSourceArn
-            if _is_event_source(event_source.get('EventSourceArn', ''),
-                                service, self.region, self.account_id,
-                                event_source_name):
-                uuid = event_source['UUID']
-                break
-        if uuid:
-            self.lambda_conn.remove_event_source(uuid=uuid)
+        # Self-managed Kafka mappings have no EventSourceArn
+        found = [source for source in
+                 self.lambda_conn.triggers_list(lambda_name=lambda_arn)
+                 if source.get('State') != 'Deleting' and _is_event_source(
+                    source.get('EventSourceArn', ''), service, self.region,
+                    self.account_id, event_source_name)]
+        if len(found) > 1 and service == 'dynamodb':
+            # A recreated table or stream has a new ARN, old mappings can remain
+            try:
+                current = self.dynamodb_conn.get_table_stream_arn(
+                    event_source_name)
+            except ClientError:  # the table is already deleted
+                current = None
+            found.sort(key=lambda source: source['EventSourceArn'] != current)
+        if found:
+            try:
+                self.lambda_conn.remove_event_source(uuid=found[0]['UUID'])
+            except ClientError as e:
+                if e.response['Error']['Code'] != 'ResourceNotFoundException':
+                    raise
             _LOG.info(f'Lambda {lambda_name} unsubscribed from '
                       f'event source {event_source_name}')
         else:
@@ -1350,7 +1371,7 @@ class LambdaResource(BaseResource):
             func(self, name, arn, role_name, event_source)
 
     def update_lambda_triggers(self, name, arn, role_name, event_sources_meta):
-        _, latest_output = load_latest_deploy_output(
+        is_succeeded, latest_output = load_latest_deploy_output(
             failsafe=True)
         latest_output = latest_output or {}
 
@@ -1372,14 +1393,20 @@ class LambdaResource(BaseResource):
         # create/update triggers
         self.create_lambda_triggers(
             name, arn, role_name,
-            [self._turn_off_removed_settings(new, prev_event_sources_meta)
+            [self._turn_off_removed_settings(
+                new, prev_event_sources_meta,
+                is_history_reliable=is_succeeded is not False)
              for new in event_sources_meta])
 
-    def _turn_off_removed_settings(self, trigger_meta, prev_triggers_meta):
+    def _turn_off_removed_settings(self, trigger_meta, prev_triggers_meta,
+                                   is_history_reliable=True):
         """
         Adds explicit "off" values for the settings that were removed from the
         configuration. Settings that were never there are not touched, because
         they could be changed manually.
+
+        The output of a failed deployment contains the requested configuration
+        and not the applied one. All absent settings are turned off after it.
         """
         prev = next((each for each in prev_triggers_meta
                      if _is_same_trigger(each, trigger_meta)), {})
@@ -1387,7 +1414,8 @@ class LambdaResource(BaseResource):
         _, batch_window = self._resolve_batch_size_batch_window(prev)
         prev = {**prev, 'batch_window': batch_window}
         removed = {key: value for key, value in _TRIGGER_SETTINGS_OFF.items()
-                   if prev.get(key) and trigger_meta.get(key) is None}
+                   if (prev.get(key) or not is_history_reliable)
+                   and trigger_meta.get(key) is None}
         return {**trigger_meta, **removed}
 
     def remove_lambda_triggers(self, lambda_name, lambda_arn,

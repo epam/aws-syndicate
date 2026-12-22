@@ -43,6 +43,13 @@ class TestDetectDuplicates(unittest.TestCase):
         new = output(f'{LAMBDA}app:2', f'{LAMBDA}app-worker:2')
         self.assertEqual(_detect_duplicates(old, new), list(old))
 
+    def test_two_new_versions_of_layer(self):
+        # A failed update can add both the reused and the latest version
+        self.assertEqual(
+            _detect_duplicates(output(f'{LAYER}lib:2'),
+                               output(f'{LAYER}lib:1', f'{LAYER}lib:3')),
+            [f'{LAYER}lib:2'])
+
 
 if __name__ == '__main__':
     unittest.main()

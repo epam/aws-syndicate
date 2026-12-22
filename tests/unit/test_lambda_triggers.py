@@ -117,8 +117,7 @@ class TestCreateEventSourceTriggers(NoSleepTestCase):
                     [{'UUID': 'uuid', 'State': 'Enabled'}])
                 self._create(resource, trigger(trigger_type))
                 client.update_event_source_mapping.assert_called_once_with(
-                    UUID='uuid', FunctionName='arn:probe', BatchSize=7,
-                    Enabled=True)
+                    UUID='uuid', FunctionName='arn:probe', BatchSize=7)
                 client.create_event_source_mapping.assert_not_called()
 
     def test_new_trigger_is_created_when_there_is_no_live_one(self):
@@ -170,6 +169,18 @@ class TestCreateEventSourceTriggers(NoSleepTestCase):
             self._create(resource, trigger('sqs_trigger'))
         client.create_event_source_mapping.assert_not_called()
 
+    def test_kinesis_starting_position_mismatch_is_reported(self):
+        resource, client = lambda_resource(
+            [{'UUID': 'uuid', 'StartingPosition': 'LATEST'}])
+        with self.assertRaisesRegex(ResourceProcessingError, "'uuid'"):
+            self._create(resource, trigger('kinesis_trigger',
+                                           starting_position='TRIM_HORIZON'))
+        client.update_event_source_mapping.assert_not_called()
+        client.create_event_source_mapping.assert_not_called()
+
+        self._create(resource, trigger('kinesis_trigger'))
+        client.update_event_source_mapping.assert_called_once()
+
     def test_waits_for_table_stream(self):
         resource, client = lambda_resource([{'UUID': 'uuid'}])
         arn = TRIGGERS['dynamodb_trigger'][1]
@@ -185,6 +196,55 @@ class TestCreateEventSourceTriggers(NoSleepTestCase):
             self._create(resource, trigger('dynamodb_trigger'))
         client.update_event_source_mapping.assert_not_called()
         client.create_event_source_mapping.assert_not_called()
+
+
+class TestRemoveEventSource(NoSleepTestCase):
+    def _remove(self, resource, trigger_type):
+        resource.remove_lambda_triggers('probe', 'arn:probe',
+                                        [trigger(trigger_type)])
+
+    def test_busy_mapping_is_removed(self):
+        for trigger_type, (_, arn) in TRIGGERS.items():
+            for result in ({}, error('ResourceNotFoundException',
+                                     'DeleteEventSourceMapping')):
+                with self.subTest(trigger_type=trigger_type, result=result):
+                    resource, client = lambda_resource(
+                        [{'UUID': 'uuid', 'EventSourceArn': arn}])
+                    client.delete_event_source_mapping.side_effect = [
+                        error('ResourceInUseException',
+                              'DeleteEventSourceMapping'), result]
+                    self._remove(resource, trigger_type)
+                    self.assertEqual(
+                        client.delete_event_source_mapping.call_count, 2)
+
+    def test_mapping_that_is_being_deleted_is_skipped(self):
+        resource, client = lambda_resource([{
+            'UUID': 'uuid', 'State': 'Deleting',
+            'EventSourceArn': TRIGGERS['sqs_trigger'][1]}])
+        self._remove(resource, 'sqs_trigger')
+        client.delete_event_source_mapping.assert_not_called()
+
+    def test_mapping_of_current_table_stream_is_removed(self):
+        current = TRIGGERS['dynamodb_trigger'][1]
+        mappings = [
+            {'UUID': 'old', 'EventSourceArn':
+                f'{DYNAMODB}orders/stream/2025-01-01T10:00:00.000'},
+            {'UUID': 'current', 'EventSourceArn': current}]
+        for order in (mappings, mappings[::-1]):
+            with self.subTest(order=order):
+                resource, client = lambda_resource(order)
+                self._remove(resource, 'dynamodb_trigger')
+                client.delete_event_source_mapping.assert_called_once_with(
+                    UUID='current')
+
+    def test_trigger_of_deleted_table_is_removed(self):
+        resource, client = lambda_resource([
+            {'UUID': label, 'EventSourceArn':
+                f'{DYNAMODB}orders/stream/{label}'} for label in 'ab'])
+        resource.dynamodb_conn.get_table_stream_arn.side_effect = \
+            error('ResourceNotFoundException', 'DescribeTable')
+        self._remove(resource, 'dynamodb_trigger')
+        client.delete_event_source_mapping.assert_called_once()
 
 
 class TestUpdateLambdaTriggers(NoSleepTestCase):
@@ -227,18 +287,19 @@ class TestUpdateLambdaTriggers(NoSleepTestCase):
                 self.assertEqual(self._update([before], [after]),
                                  ([before], [after]))
 
-    def _sent(self, before, after):
+    def _sent(self, before, after, is_succeeded=True):
         """Returns the update request after a change of the configuration"""
         resource, client = lambda_resource([{'UUID': 'uuid'}])
         output = {'arn:probe': {'resource_meta': {'event_sources': [before]}}}
         with patch('syndicate.core.resources.lambda_resource.'
-                   'load_latest_deploy_output', return_value=(True, output)):
+                   'load_latest_deploy_output',
+                   return_value=(is_succeeded, output)):
             resource.update_lambda_triggers('probe', 'arn:probe', 'role',
                                             [after])
         client.delete_event_source_mapping.assert_not_called()
         request = client.update_event_source_mapping.call_args.kwargs
         return {key: value for key, value in request.items()
-                if key not in ('UUID', 'FunctionName', 'BatchSize', 'Enabled')}
+                if key not in ('UUID', 'FunctionName', 'BatchSize')}
 
     def test_only_settings_removed_from_configuration_are_reset(self):
         filters = [{'Pattern': '{}'}]
@@ -267,6 +328,19 @@ class TestUpdateLambdaTriggers(NoSleepTestCase):
                 self.assertEqual(
                     self._sent(trigger(trigger_type, **before),
                                trigger(trigger_type, **after)), sent)
+
+    def test_absent_settings_are_reset_after_failed_deployment(self):
+        # The failed output already contains the new configuration
+        window = {'MaximumBatchingWindowInSeconds': 0}
+        for trigger_type, sent in (
+                ('sqs_trigger', {**window, 'FunctionResponseTypes': []}),
+                ('dynamodb_trigger',
+                 {**window, 'FilterCriteria': {'Filters': []}}),
+                ('kinesis_trigger', {})):
+            with self.subTest(trigger_type=trigger_type):
+                meta = trigger(trigger_type)
+                self.assertEqual(self._sent(meta, meta, is_succeeded=False),
+                                 sent)
 
     def test_history_of_another_lambda_is_not_used(self):
         def meta(queue):

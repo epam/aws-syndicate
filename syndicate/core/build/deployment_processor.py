@@ -1079,6 +1079,8 @@ def _detect_duplicates(output: dict, new_output: dict) -> list:
                     if k != arn and k.split(':')[:7] == base_arn
                 ]
             )
+    # After a failure the output can contain two versions of a layer
+    duplicates = list(dict.fromkeys(duplicates))
     if duplicates:
         _LOG.info(
             f'The next duplicated ARNs will be removed from the output file '
