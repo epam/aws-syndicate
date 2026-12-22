@@ -69,16 +69,21 @@ _KEY_RE = re.compile(
 )
 # A location in a source file, such as tests/test_token.py:12
 _SOURCE_FILE_SUFFIXES = ('.py', '.java', '.js', '.ts', '.cs')
+# An exception before its message, such as NoCredentialsError: Unable to ...
+_EXCEPTION_SUFFIXES = ('Error', 'Exception')
 
 # What precedes the value in ('NAME', 'value'), such as an item of
 # os.environ.items() or arguments of os.environ.setdefault()
 _TUPLE_RE = re.compile(
     r'\(\s*(?P<q>\\?[\'"])(?P<key>[\w.\-]+)(?P=q)\s*,\s*'
 )
-# What precedes the value in {"name": "NAME", "value": "value"}
+# What precedes the value in {"name": "NAME", "value": "value"}, also with a
+# type in between, as in a response of SSM Parameter Store. The lookbehind
+# makes the scan start only at the beginning of a run of backslashes.
 _NAME_VALUE_RE = re.compile(
-    r'(?P<q>\\*[\'"])(?:Parameter)?(?:name|key)(?P=q)\s*:\s*'
-    r'(?P=q)(?P<key>[\w.\-]+)(?P=q)\s*,(?:\s|\\+[nrt])*'
+    r'(?P<q>(?<!\\)\\*[\'"])(?:Parameter)?(?:name|key)(?P=q)\s*:\s*'
+    r'(?P=q)(?P<key>[\w.\-/]+)(?P=q)\s*,(?:\s|\\+[nrt])*'
+    r'(?:(?P=q)type(?P=q)\s*:\s*(?P=q)\w+(?P=q)\s*,(?:\s|\\+[nrt])*)?'
     r'(?P=q)(?:Parameter)?value(?P=q)\s*:\s*',
     re.IGNORECASE,
 )
@@ -300,12 +305,18 @@ def _mask_container(text: str, start: int, quote: str) -> tuple[str, int]:
 def _is_not_assignment(text: str, match: re.Match) -> bool:
     """Whether a match of a name and a separator is not a name with a value"""
     if match.group('subscript') is not None:
-        # ['NAME'] is a subscript, ['a', 'NAME'] is a list
+        # data['NAME'] is a subscript, ['NAME'] and ['a', 'NAME'] are lists
         bracket = match.start('key') - len(match.group('quote')) - 1
-        return bracket < 0 or text[bracket] != '['
-    return (match.group('quote') is None
-            and match.group(0).rstrip().endswith(':')
-            and match.group('key').lower().endswith(_SOURCE_FILE_SUFFIXES))
+        if bracket < 1 or text[bracket] != '[':
+            return True
+        previous = text[bracket - 1]
+        return not (previous.isalnum() or previous in '_])')
+    if match.group('quote') is not None or \
+            not match.group(0).rstrip().endswith(':'):
+        return False
+    key = match.group('key')
+    return key.endswith(_EXCEPTION_SUFFIXES) or \
+        key.lower().endswith(_SOURCE_FILE_SUFFIXES)
 
 
 def _mask_named_values(text: str, prefix_re: re.Pattern) -> str:

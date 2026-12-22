@@ -281,8 +281,45 @@ class TestKeyValueMasking(MaskSecretsTestBase):
         self.assertNotIn('child-', mask_secrets('password: child-secret = x'))
 
     def test_list_with_sensitive_name_is_not_a_subscript(self):
-        text = "assert ['user', 'token'] == ['user', 'id']"
-        self.assertEqual(mask_secrets(text), text)
+        for text in ("assert ['user', 'token'] == ['user', 'id']",
+                     "assert ['token'] == ['session']",
+                     "['token'] == ['session']"):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), text)
+
+    def test_comparison_of_subscript_with_list_is_masked(self):
+        for name in ("data['tokens']", "data['a']['tokens']",
+                     "load()['tokens']"):
+            with self.subTest(name=name):
+                self.assertNotIn(
+                    'child-', mask_secrets(f"assert {name} == ['child-one']"))
+
+    def test_exception_messages_are_unchanged(self):
+        for text in ('botocore.exceptions.NoCredentialsError: '
+                     'Unable to locate credentials',
+                     'ExpiredTokenException: The security token is expired'):
+            with self.subTest(text=text):
+                self.assertEqual(mask_secrets(text), text)
+        self.assertEqual(
+            mask_secrets('InvalidTokenError: token=child-secret'),
+            f'InvalidTokenError: token={MASK}')
+        self.assertEqual(mask_secrets(f'InvalidTokenError: {JWT}'),
+                         f'InvalidTokenError: {MASK}')
+
+    def test_ssm_parameters(self):
+        for name in ('db_password', '/app/dev/db_password'):
+            data = {'Parameter': {'Name': name, 'Type': 'SecureString',
+                                  'Value': 'child-secret', 'Version': 1}}
+            expected = {'Parameter': {**data['Parameter'], 'Value': MASK}}
+            with self.subTest(name=name):
+                self.assertEqual(mask_secrets(repr(data)), repr(expected))
+                text = json.dumps(data, indent=2)
+                self.assertEqual(json.loads(mask_secrets(text)), expected)
+                self.assertEqual(
+                    json.loads(json.loads(mask_secrets(json.dumps(text)))),
+                    expected)
+        data = {'Name': '/app/region', 'Type': 'String', 'Value': 'eu-west-1'}
+        self.assertEqual(mask_secrets(repr(data)), repr(data))
 
     def test_name_value_objects(self):
         for name, value in (('name', 'value'), ('Name', 'Value'),
@@ -345,6 +382,12 @@ class TestStandaloneMasking(MaskSecretsTestBase):
         os.environ['LTI_PARAMETERS_TOKEN'] = 'hand'
         self.assertEqual(mask_secrets('handler hand (hand)'),
                          f'handler {MASK} ({MASK})')
+
+    def test_env_value_with_normalized_line_breaks(self):
+        # subprocess.run(text=True) turns \r\n of the output into \n
+        os.environ['DB_PASSWORD'] = 'line-one\r\nline-two'
+        self.assertEqual(mask_secrets('v line-one\nline-two end'),
+                         f'v {MASK} end')
 
     def test_escaped_env_values(self):
         for secret in ('pa\\ss"wo\'rd1', 'line-one\nline-two',
@@ -469,6 +512,9 @@ class TestPerformance(MaskSecretsTestBase):
                 lambda n: '-----BEGIN PRIVATE KEY-----\n' * (n // 28),
             'unterminated private key': lambda n:
                 '-----BEGIN PRIVATE KEY-----\n' + ('a' * 64 + '\n') * (n // 65),
+            'backslashes': lambda n: '\\' * n,
+            'private key and backslashes':
+                lambda n: '-----BEGIN PRIVATE KEY-----' + '\\' * n,
             'tuples': lambda n: "('TOKEN', " * (n // 10),
             'name objects': lambda n: '"name": "TOKEN", ' * (n // 17),
             'annotations': lambda n: 'token: str[a' * (n // 12),
