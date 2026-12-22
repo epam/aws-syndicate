@@ -601,10 +601,8 @@ class LambdaConnection(object):
             params['MaximumBatchingWindowInSeconds'] = batch_window
         if filters is not None:
             params['FilterCriteria'] = {'Filters': filters}
-        if function_response_types:
+        if function_response_types is not None:
             params['FunctionResponseTypes'] = function_response_types
-        else:
-            params['FunctionResponseTypes'] = []
         return self.client.update_event_source_mapping(**params)
 
     def get_function(self, lambda_name, qualifier=None):

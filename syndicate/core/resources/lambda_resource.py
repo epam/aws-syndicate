@@ -99,9 +99,18 @@ def _is_same_trigger(first: dict, second: dict) -> bool:
                for key in ('resource_type', *keys))
 
 
-def _is_event_source(arn: str, service: str, name: str) -> bool:
+# Optional trigger settings and the values that turn them off
+_TRIGGER_SETTINGS_OFF = {
+    'batch_window': 0,
+    'filters': [],
+    'function_response_types': [],
+}
+
+
+def _is_event_source(arn: str, service: str, region: str, account_id: str,
+                     name: str) -> bool:
     """
-    Checks that the ARN belongs to the resource with exactly this name.
+    Checks that the ARN belongs to exactly this resource.
 
     SQS: arn:aws:sqs:<region>:<account>:<name>
     Kinesis: arn:aws:kinesis:<region>:<account>:stream/<name>
@@ -109,10 +118,14 @@ def _is_event_source(arn: str, service: str, name: str) -> bool:
     """
     # The label of a DynamoDB stream contains colons
     parts = arn.split(':', 5)
-    if len(parts) != 6 or parts[2] != service:
+    if len(parts) != 6 or \
+            parts[2:5] != [service, str(region), str(account_id)]:
         return False
     resource = parts[5].split('/')
-    return name == (resource[0] if len(resource) == 1 else resource[1])
+    if service == 'dynamodb':
+        return len(resource) == 4 and \
+            resource[:3] == ['table', name, 'stream']
+    return resource == ([name] if service == 'sqs' else ['stream', name])
 
 
 def _comparable_configuration(configuration: dict) -> dict:
@@ -945,6 +958,41 @@ class LambdaResource(BaseResource):
         else:
             return self.lambda_conn.get_function(name)
 
+    def _create_or_update_event_source(self, lambda_arn, source_arn,
+                                       start_position=None, **settings):
+        """Settings with the value None are not changed in an existing mapping"""
+        # A mapping that is being deleted cannot be updated. A new one can be
+        # created only after the deletion, the creation is retried until then.
+        event_source = next(
+            (source for source in self.lambda_conn.list_event_sources(
+                event_source_arn=source_arn, function_name=lambda_arn)
+             if source.get('State') != 'Deleting'), None)
+        if event_source:
+            _LOG.info(f'Lambda event source mapping for source arn '
+                      f'{source_arn} and lambda arn {lambda_arn} was found. '
+                      f'Updating it')
+            try:
+                self.lambda_conn.update_event_source(
+                    event_source['UUID'], function_name=lambda_arn, **settings)
+                return
+            except ClientError as e:
+                if e.response['Error']['Code'] != 'ResourceNotFoundException':
+                    raise
+                _LOG.info('The mapping was deleted during the update. '
+                          'Creating a new one')
+        self.lambda_conn.add_event_source(
+            lambda_arn, source_arn, start_position=start_position, **settings)
+
+    def _get_table_stream_arn(self, table_name):
+        # The ARN can be absent right after the stream is enabled
+        for _ in range(10):
+            stream_arn = self.dynamodb_conn.get_table_stream_arn(table_name)
+            if stream_arn:
+                return stream_arn
+            time.sleep(3)
+        raise ResourceProcessingError(
+            f"The stream of DynamoDB table '{table_name}' is not available")
+
     @retry()
     def _create_dynamodb_trigger_from_meta(self, lambda_name, lambda_arn,
                                            role_name, trigger_meta):
@@ -965,25 +1013,11 @@ class LambdaResource(BaseResource):
         if not self.dynamodb_conn.is_stream_enabled(table_name):
             self.dynamodb_conn.enable_table_stream(table_name)
 
-        stream = self.dynamodb_conn.get_table_stream_arn(table_name)
+        stream = self._get_table_stream_arn(table_name)
         # TODO support another sub type
-        event_source = next(iter(self.lambda_conn.list_event_sources(
-            event_source_arn=stream, function_name=lambda_arn)), None)
-        if event_source:
-            _LOG.info(f'Lambda event source mapping for source arn '
-                      f'{stream} and lambda arn {lambda_arn} was found. '
-                      f'Updating it')
-            self.lambda_conn.update_event_source(
-                event_source['UUID'], function_name=lambda_arn,
-                batch_size=batch_size,
-                # Reset the settings that were removed from the configuration
-                batch_window=batch_window or 0, filters=filters or [])
-        else:
-            self.lambda_conn.add_event_source(
-                lambda_arn, stream, batch_size=batch_size,
-                batch_window=batch_window, start_position='LATEST',
-                filters=filters
-            )
+        self._create_or_update_event_source(
+            lambda_arn, stream, start_position='LATEST',
+            batch_size=batch_size, batch_window=batch_window, filters=filters)
         # start_position='LATEST' - in case we did not remove tables before
         _LOG.info('Lambda %s subscribed to dynamodb table %s', lambda_name,
                   table_name)
@@ -994,7 +1028,7 @@ class LambdaResource(BaseResource):
         validate_params(lambda_name, trigger_meta, SQS_TRIGGER_REQUIRED_PARAMS)
         target_queue = trigger_meta['target_queue']
         function_response_types = trigger_meta.get(
-            "function_response_types", [])
+            "function_response_types")
         batch_size, batch_window = self._resolve_batch_size_batch_window(
             trigger_meta)
 
@@ -1008,23 +1042,10 @@ class LambdaResource(BaseResource):
                                                      self.account_id,
                                                      target_queue)
 
-        event_source = next(iter(self.lambda_conn.list_event_sources(
-            event_source_arn=queue_arn, function_name=lambda_arn)), None)
-        if event_source:
-            _LOG.info(f'Lambda event source mapping for source arn '
-                      f'{queue_arn} and lambda arn {lambda_arn} was found. '
-                      f'Updating it')
-            self.lambda_conn.update_event_source(
-                event_source['UUID'], function_name=lambda_arn,
-                batch_size=batch_size,
-                # Reset the setting if it was removed from the configuration
-                batch_window=batch_window or 0,
-                function_response_types=function_response_types)
-        else:
-            self.lambda_conn.add_event_source(
-                lambda_arn, queue_arn, batch_size, batch_window,
-                function_response_types=function_response_types
-            )
+        self._create_or_update_event_source(
+            lambda_arn, queue_arn, batch_size=batch_size,
+            batch_window=batch_window,
+            function_response_types=function_response_types)
 
         _LOG.info('Lambda %s subscribed to SQS queue %s', lambda_name,
                   target_queue)
@@ -1169,31 +1190,12 @@ class LambdaResource(BaseResource):
         _LOG.debug('Waiting for activation policy %s...', policy_name)
         time.sleep(10)
 
-        # A changed trigger is removed before this call. While it is being
-        # deleted, it cannot be updated, but the creation is retried.
-        event_source = next(
-            (source for source in self.lambda_conn.list_event_sources(
-                event_source_arn=stream_arn, function_name=lambda_arn)
-             if source.get('State') != 'Deleting'), None)
-        if event_source:
-            _LOG.info(f'Lambda event source mapping for source arn '
-                      f'{stream_arn} and lambda arn {lambda_arn} was found. '
-                      f'Updating it')
-            self.lambda_conn.update_event_source(
-                event_source['UUID'], function_name=lambda_arn,
-                batch_size=trigger_meta['batch_size'])
-        else:
-            self._add_kinesis_event_source(lambda_arn, stream_arn,
-                                           trigger_meta)
+        self._create_or_update_event_source(
+            lambda_arn, stream_arn,
+            start_position=trigger_meta['starting_position'],
+            batch_size=trigger_meta['batch_size'])
         _LOG.info('Lambda %s subscribed to kinesis stream %s', lambda_name,
                   stream_name)
-
-    @retry()
-    def _add_kinesis_event_source(self, lambda_name, stream_arn, trigger_meta):
-        self.lambda_conn.add_event_source(
-            func_name=lambda_name, stream_arn=stream_arn,
-            batch_size=trigger_meta['batch_size'],
-            start_position=trigger_meta['starting_position'])
 
     CREATE_TRIGGER = {
         DYNAMO_DB_TRIGGER: _create_dynamodb_trigger_from_meta,
@@ -1319,7 +1321,8 @@ class LambdaResource(BaseResource):
         for event_source in event_sources:
             # Self-managed Kafka mappings have no EventSourceArn
             if _is_event_source(event_source.get('EventSourceArn', ''),
-                                service, event_source_name):
+                                service, self.region, self.account_id,
+                                event_source_name):
                 uuid = event_source['UUID']
                 break
         if uuid:
@@ -1353,7 +1356,8 @@ class LambdaResource(BaseResource):
 
         prev_event_sources_meta = []
         for resource in latest_output:
-            if arn in resource:
+            # The output can contain a version that is absent in the ARN
+            if resource == arn or resource.startswith(f'{arn}:'):
                 resource_meta = latest_output[resource]['resource_meta']
                 prev_event_sources_meta = \
                     resource_meta.get('event_sources', [])
@@ -1366,7 +1370,25 @@ class LambdaResource(BaseResource):
         self.remove_lambda_triggers(name, arn, to_remove)
 
         # create/update triggers
-        self.create_lambda_triggers(name, arn, role_name, event_sources_meta)
+        self.create_lambda_triggers(
+            name, arn, role_name,
+            [self._turn_off_removed_settings(new, prev_event_sources_meta)
+             for new in event_sources_meta])
+
+    def _turn_off_removed_settings(self, trigger_meta, prev_triggers_meta):
+        """
+        Adds explicit "off" values for the settings that were removed from the
+        configuration. Settings that were never there are not touched, because
+        they could be changed manually.
+        """
+        prev = next((each for each in prev_triggers_meta
+                     if _is_same_trigger(each, trigger_meta)), {})
+        # A window can be set implicitly for a large batch
+        _, batch_window = self._resolve_batch_size_batch_window(prev)
+        prev = {**prev, 'batch_window': batch_window}
+        removed = {key: value for key, value in _TRIGGER_SETTINGS_OFF.items()
+                   if prev.get(key) and trigger_meta.get(key) is None}
+        return {**trigger_meta, **removed}
 
     def remove_lambda_triggers(self, lambda_name, lambda_arn,
                                event_sources_meta):
