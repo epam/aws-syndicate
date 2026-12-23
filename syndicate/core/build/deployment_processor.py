@@ -37,8 +37,11 @@ from syndicate.core.constants import (BUILD_META_FILE_NAME,
                                       PARTIAL_CLEAN_ACTION, ABORTED_STATUS,
                                       LAMBDA_TYPE, LAMBDA_LAYER_TYPE,
                                       PREVIOUS_EVENT_SOURCES)
-from syndicate.core.helper import prettify_json, strip_prefix_suffix, \
-    get_event_sources_history
+from syndicate.core.helper import (
+    get_event_sources_history,
+    prettify_json,
+    strip_prefix_suffix,
+)
 from syndicate.core.build.helper import assert_bundle_bucket_exists, \
     construct_deploy_s3_key_path
 
@@ -1074,7 +1077,10 @@ def is_deploy_exist(bundle_name, deploy_name):
         CONN.s3().get_keys_by_prefix(bucket, failed_key_compound)
 
 
-def _keep_previous_event_sources(old_output: dict, new_output: dict) -> None:
+def _keep_previous_event_sources(
+        old_output: dict,
+        new_output: dict,
+) -> None:
     """
     After a failed update, or a deployment over an existing Lambda, the new
     output contains the requested triggers and not the applied ones. The next
@@ -1087,12 +1093,14 @@ def _keep_previous_event_sources(old_output: dict, new_output: dict) -> None:
             trigger
             for old_arn, old_meta in old_output.items()
             if old_arn.split(':')[:7] == arn.split(':')[:7]
-            for trigger in get_event_sources_history(old_meta)]
+            for trigger in get_event_sources_history(old_meta)
+        ]
         requested = meta['resource_meta'].get('event_sources', [])
         if any(each not in requested for each in history):
             meta[PREVIOUS_EVENT_SOURCES] = [
                 each for i, each in enumerate(history)
-                if each not in history[:i]]
+                if each not in history[:i]
+            ]
 
 
 def _detect_duplicates(output: dict, new_output: dict) -> list:

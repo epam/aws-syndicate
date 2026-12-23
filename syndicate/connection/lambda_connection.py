@@ -426,7 +426,9 @@ class LambdaConnection(object):
         while token:
             # Without FunctionName AWS returns mappings of all functions
             response = self.client.list_event_source_mappings(
-                FunctionName=lambda_name, Marker=token)
+                FunctionName=lambda_name,
+                Marker=token,
+            )
             token = response.get('NextMarker')
             mappings.extend(response.get('EventSourceMappings'))
         return mappings
@@ -594,7 +596,9 @@ class LambdaConnection(object):
                             batch_window=None, filters: Optional[List] = None,
                             function_response_types: Optional[List] = None):
         params = dict(
-            UUID=uuid, FunctionName=function_name, BatchSize=batch_size,
+            UUID=uuid,
+            FunctionName=function_name,
+            BatchSize=batch_size,
         )
         if batch_window is not None:
             params['MaximumBatchingWindowInSeconds'] = batch_window

@@ -128,13 +128,17 @@ def execute_command_by_path(command, path, shell=True):
               f'\n{result.stderr}')
 
 
-def get_event_sources_history(output_entry: dict) -> list:
+def get_event_sources_history(
+        output_entry: dict,
+) -> list:
     """
     Triggers of a Lambda that can exist in AWS. After a failed update the
     output contains the requested triggers, the earlier ones are kept apart.
     """
-    return [*output_entry.get(PREVIOUS_EVENT_SOURCES, []),
-            *output_entry['resource_meta'].get('event_sources', [])]
+    return [
+        *output_entry.get(PREVIOUS_EVENT_SOURCES, []),
+        *output_entry['resource_meta'].get('event_sources', []),
+    ]
 
 
 def build_path(*paths):

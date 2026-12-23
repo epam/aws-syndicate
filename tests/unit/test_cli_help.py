@@ -5,7 +5,11 @@ import click
 
 from syndicate.core.handlers import syndicate
 from syndicate.core.helper import (
-    DeepDictParamType, DictParamType, MultiWordOption, ValidRegionParamType)
+    DeepDictParamType,
+    DictParamType,
+    MultiWordOption,
+    ValidRegionParamType,
+)
 
 
 def _iter_commands(command, name, parent=None):
@@ -47,8 +51,11 @@ class TestClick82Compatibility(unittest.TestCase):
             self.assertEqual(self.option._make_metavar(self.ctx), 'NO_CTX')
 
     def test_custom_types_accept_ctx(self):
-        for param_type in (ValidRegionParamType(), DictParamType(),
-                           DeepDictParamType()):
+        for param_type in (
+            ValidRegionParamType(),
+            DictParamType(),
+            DeepDictParamType(),
+        ):
             with self.subTest(type=param_type.name):
                 metavar = param_type.get_metavar(self.option, ctx=self.ctx)
                 self.assertTrue(metavar)
