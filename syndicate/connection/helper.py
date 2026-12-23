@@ -68,7 +68,9 @@ def retry(retry_timeout=DEFAULT_RETRY_TIMEOUT_SEC,
                 'An error occurred (InvalidParameterValueException) when '
                 'calling the UpdateEventSourceMapping operation',
                 'An error occurred (ResourceInUseException) when '
-                'calling the UpdateEventSourceMapping operation'
+                'calling the UpdateEventSourceMapping operation',
+                'An error occurred (ResourceInUseException) when '
+                'calling the DeleteEventSourceMapping operation',
                 'An error occurred (InvalidParameterValueException) when '
                 'calling the CreateCluster operation',
                 "An error occurred (InvalidParameterValueException) when "

@@ -16,6 +16,7 @@
 import concurrent.futures
 import getpass
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -49,7 +50,8 @@ from syndicate.core.constants import (BUILD_META_FILE_NAME,
                                       CUSTOM_AUTHORIZER_KEY, OK_RETURN_CODE,
                                       ABORTED_RETURN_CODE, FAILED_RETURN_CODE,
                                       PROFILER_ACTION, UPDATE_ACTION,
-                                      WARMUP_ACTION, DEFAULT_JSON_INDENT)
+                                      WARMUP_ACTION, DEFAULT_JSON_INDENT,
+                                      PREVIOUS_EVENT_SOURCES)
 from syndicate.core.project_state.project_state import MODIFICATION_LOCK, \
     WARMUP_LOCK, ProjectState
 from syndicate.core.project_state.sync_processor import sync_project_state
@@ -124,6 +126,19 @@ def execute_command_by_path(command, path, shell=True):
         raise ArtifactAssemblingError(msg)
     _LOG.info(f'Running the command "{pretty_command}"\n{result.stdout}'
               f'\n{result.stderr}')
+
+
+def get_event_sources_history(
+        output_entry: dict,
+) -> list:
+    """
+    Triggers of a Lambda that can exist in AWS. After a failed update the
+    output contains the requested triggers, the earlier ones are kept apart.
+    """
+    return [
+        *output_entry.get(PREVIOUS_EVENT_SOURCES, []),
+        *output_entry['resource_meta'].get('event_sources', []),
+    ]
 
 
 def build_path(*paths):
@@ -541,14 +556,21 @@ class MultiWordOption(click.Option):
 
         option_names = self.opts
 
-        filtered = list(set([
+        # dict.fromkeys removes duplicates and keeps the order of the names
+        filtered = list(dict.fromkeys(
             name.replace('_', '-') for name in option_names
-        ]))
+        ))
 
         if not self.is_flag and not self.count:
-            filtered[-1] += f' {self.make_metavar()}'
+            filtered[-1] += f' {self._make_metavar(ctx)}'
 
         return ', '.join(filtered), help_record[1]
+
+    def _make_metavar(self, ctx):
+        # click 8.2 added the required ctx parameter to make_metavar
+        if 'ctx' in inspect.signature(self.make_metavar).parameters:
+            return self.make_metavar(ctx)
+        return self.make_metavar()
 
     @property
     def human_readable_name(self):
@@ -653,7 +675,7 @@ class ValidRegionParamType(click.types.StringParamType):
         _LOG.info(f"Value '{value}' is a valid region, returning..")
         return value
 
-    def get_metavar(self, param):
+    def get_metavar(self, param, ctx=None):
         shorten_regions = [ALL_REGIONS[0], "...", ALL_REGIONS[-1]]
         if self.allowed_all:
             shorten_regions.insert(0, self.ALL_VALUE)
@@ -686,7 +708,7 @@ class DictParamType(click.types.StringParamType):
         _LOG.info(f'Converted to such a dict: {result}')
         return result
 
-    def get_metavar(self, param):
+    def get_metavar(self, param, ctx=None):
         return f'KEY1{self.KEY_VALUE_SEPARATOR}VALUE1' \
                f'{self.ITEMS_SEPARATOR}KEY2{self.KEY_VALUE_SEPARATOR}VALUE2'
 
@@ -743,7 +765,7 @@ class DeepDictParamType(click.types.StringParamType):
             )
         return result
 
-    def get_metavar(self, param) -> str:
+    def get_metavar(self, param, ctx=None) -> str:
         return (
             f'MAIN_KEY1{self.MAIN_KEY_VALUE_SEPARATOR}'
             f'SUB_KEY1{self.SUB_KEY_VALUE_SEPARATOR}VALUE1{self.ITEMS_SEPARATOR}'
